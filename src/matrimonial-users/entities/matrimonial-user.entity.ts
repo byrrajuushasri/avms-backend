@@ -15,8 +15,39 @@ export class MatrimonialUser {
     type: 'varchar',
     length: 50,
     unique: true,
+    nullable: true,
   })
-  member_id: string;
+  member_id: string | null;
+
+  @Column({ type: 'varchar', length: 150, nullable: true })
+  full_name: string | null;
+
+  @Column({ type: 'varchar', length: 100, nullable: true })
+  surname: string | null;
+
+  @Column({ type: 'varchar', length: 20, nullable: true })
+  mobile: string | null;
+
+  @Column({ type: 'varchar', length: 150, nullable: true })
+  email: string | null;
+
+  @Column({ type: 'varchar', length: 20, nullable: true })
+  gender: string | null;
+
+  @Column({ type: 'date', nullable: true })
+  date_of_birth: string | null;
+
+  @Column({ type: 'varchar', length: 100, nullable: true })
+  occupation: string | null;
+
+  @Column({ type: 'varchar', length: 150, nullable: true })
+  gotram: string | null;
+
+  @Column({ type: 'varchar', length: 255, nullable: true })
+  location: string | null;
+
+  @Column({ type: 'varchar', length: 500, nullable: true })
+  photo: string | null;
 
   @Column({
     type: 'varchar',

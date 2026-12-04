@@ -143,7 +143,45 @@ describe('MatrimonialUsersService.findAll', () => {
     expect(profiles[0]).not.toHaveProperty('preference_phone');
   });
 
-  it('does not expose private fields for a single profile', async () => {
+  it('includes phone numbers for both genders in admin listings only', async () => {
+    const { service } = createService([
+      {
+        member_id: 'female-member',
+        gender: 'Female',
+        mobile: '9876543210',
+      },
+      {
+        member_id: 'male-member',
+        gender: 'Male',
+        mobile: '9876543211',
+      },
+    ]);
+
+    const profiles = await service.findAll({
+      gender: 'Female',
+      role: 'super_admin',
+    });
+
+    expect(profiles).toHaveLength(2);
+    expect(profiles.map((profile) => profile.mobile)).toEqual([
+      '9876543211',
+      '9876543210',
+    ]);
+    expect(profiles[0]).not.toHaveProperty('email');
+  });
+
+  it('lets admins list profiles even when their account has no gender', async () => {
+    const { service } = createService([
+      { member_id: 'female-member', gender: 'Female' },
+      { member_id: 'male-member', gender: 'Male' },
+    ]);
+
+    const profiles = await service.findAll({ role: 'super_admin' });
+
+    expect(profiles).toHaveLength(2);
+  });
+
+  it('does not expose credentials or volunteer contact for a single profile', async () => {
     const { service, userRepository } = createService([
       {
         member_id: 'male-member',
@@ -159,10 +197,11 @@ describe('MatrimonialUsersService.findAll', () => {
       preference_phone: '9000000001',
     });
 
-    const profile = await service.findOne(1);
+    const profile = await service.findOne(1, {
+      account_type: 'matrimonial',
+      matrimonial_id: 1,
+    });
 
-    expect(profile).not.toHaveProperty('mobile');
-    expect(profile).not.toHaveProperty('email');
     expect(profile).not.toHaveProperty('password');
     expect(profile).not.toHaveProperty('preference_phone');
   });
@@ -188,6 +227,48 @@ describe('MatrimonialUsersService.findAll', () => {
     expect(profile).toMatchObject({
       email: 'profile@example.com',
       mobile: '9876543210',
+    });
+  });
+
+  it('returns edited matrimonial personal fields ahead of linked member values', async () => {
+    const { service, userRepository, memberRepository } = createService();
+    userRepository.findOne.mockResolvedValue({
+      id: 2,
+      member_id: 'female-member',
+      full_name: 'Edited Name',
+      surname: 'Edited Surname',
+      mobile: '9000000000',
+      email: 'edited@example.com',
+      gender: 'Female',
+      occupation: 'Designer',
+      date_of_birth: '1997-04-12',
+      gotram: 'Kasyapa',
+      location: 'Hyderabad',
+      preference_phone: '9000012345',
+    });
+    memberRepository.findOne.mockResolvedValue({
+      member_id: 'female-member',
+      full_name: 'Original Name',
+      mobile: '9888888888',
+      email: 'original@example.com',
+      gender: 'Female',
+      occupation: 'Teacher',
+      date_of_birth: '1990-01-01',
+    } as MembershipRegister);
+
+    const profile = await service.findOne(2, { role: 'super_admin' });
+
+    expect(profile).toMatchObject({
+      full_name: 'Edited Name',
+      surname: 'Edited Surname',
+      mobile: '9000000000',
+      email: 'edited@example.com',
+      gender: 'Female',
+      occupation: 'Designer',
+      date_of_birth: '1997-04-12',
+      gotram: 'Kasyapa',
+      location: 'Hyderabad',
+      preference_phone: '9000012345',
     });
   });
 
@@ -242,7 +323,9 @@ describe('MatrimonialUsersService.findAll', () => {
           : null,
     );
 
-    const profile = await service.findOne('male-member');
+    const profile = await service.findOne('male-member', {
+      member_id: 'male-member',
+    });
 
     expect(userRepository.findOne).toHaveBeenCalledWith({
       where: { member_id: 'male-member' },
@@ -409,7 +492,10 @@ describe('MatrimonialUsersService.findAll', () => {
   it('returns incoming request totals and the pending count', async () => {
     const { service, userRepository, interestRequestRepository } =
       createService();
-    userRepository.findOne.mockResolvedValue({ id: 2 });
+    userRepository.findOne.mockImplementation(
+      async ({ where }: { where: { id?: number } }) =>
+        where.id === 1 ? { id: 1 } : { id: 2 },
+    );
     interestRequestRepository.find.mockResolvedValue([
       {
         id: 25,
@@ -599,5 +685,112 @@ describe('MatrimonialUsersService.findAll', () => {
       }),
     ).rejects.toThrow(ForbiddenException);
     expect(interestRequestRepository.save).not.toHaveBeenCalled();
+  });
+});
+
+describe('MatrimonialUsersService.register', () => {
+  const createRegistrationService = () => {
+    const userRepository = {
+      findOne: jest.fn().mockResolvedValue(null),
+      save: jest.fn(async (user: MatrimonialUser) => ({
+        ...user,
+        id: 17,
+      })),
+    };
+    const memberRepository = {
+      findOne: jest.fn().mockResolvedValue(null),
+      save: jest.fn(),
+    };
+    const emailService = {
+      sendMatrimonySubmissionEmail: jest.fn().mockResolvedValue(true),
+    };
+    const activityLogsService = {
+      record: jest.fn().mockResolvedValue(undefined),
+    };
+    const service = new MatrimonialUsersService(
+      userRepository as unknown as Repository<MatrimonialUser>,
+      memberRepository as unknown as Repository<MembershipRegister>,
+      {} as Repository<MatrimonialInterestRequest>,
+      emailService as unknown as EmailService,
+      activityLogsService as unknown as ActivityLogsService,
+    );
+
+    return {
+      service,
+      userRepository,
+      memberRepository,
+      emailService,
+      activityLogsService,
+    };
+  };
+
+  const standaloneDetails = {
+    full_name: 'Test Person',
+    surname: 'Test',
+    mobile: '+919876543210',
+    email: ' TEST@example.com ',
+    gender: 'Female',
+    date_of_birth: '1998-06-15',
+    occupation: 'Engineer',
+    gotram: 'Bharadwaja',
+    location: 'Hyderabad',
+    father_name: 'Parent Name',
+    marital_status: 'Never Married',
+    password: 'strong-pass',
+  };
+  const photo = { filename: 'profile.jpg' } as Express.Multer.File;
+
+  it('registers a standalone profile without membership verification', async () => {
+    const {
+      service,
+      userRepository,
+      memberRepository,
+      emailService,
+    } = createRegistrationService();
+
+    const result = await service.register(standaloneDetails, photo);
+
+    expect(result).toMatchObject({
+      success: true,
+      data: {
+        id: 17,
+        member_id: null,
+        full_name: 'Test Person',
+        email: 'test@example.com',
+        gender: 'Female',
+      },
+    });
+    expect(memberRepository.findOne).not.toHaveBeenCalled();
+    expect(userRepository.save).toHaveBeenCalledWith(
+      expect.objectContaining({
+        member_id: null,
+        full_name: 'Test Person',
+        email: 'test@example.com',
+        photo: '/uploads/matrimonial/profile.jpg',
+      }),
+    );
+    expect(emailService.sendMatrimonySubmissionEmail).toHaveBeenCalledWith({
+      email: 'test@example.com',
+      name: 'Test Person',
+      memberId: null,
+      matrimonialId: 17,
+    });
+  });
+
+  it('rejects duplicate standalone email or mobile registrations', async () => {
+    const { service, userRepository } = createRegistrationService();
+    userRepository.findOne.mockResolvedValue({
+      id: 2,
+      member_id: null,
+      full_name: 'Existing Profile',
+    } as MatrimonialUser);
+
+    const result = await service.register(standaloneDetails, photo);
+
+    expect(result).toMatchObject({
+      success: false,
+      alreadyRegistered: true,
+    });
+    expect(userRepository.save).not.toHaveBeenCalled();
   });
 });

@@ -186,7 +186,65 @@ export class AuthService {
     });
 
     if (!member) {
-      throw new UnauthorizedException('Invalid email/mobile or password');
+      const matrimonialProfile = await this.matrimonialRepository.findOne({
+        where: [
+          { email: normalizedLogin.toLowerCase() },
+          { mobile: normalizedLogin },
+        ],
+      });
+
+      if (!matrimonialProfile?.password) {
+        throw new UnauthorizedException('Invalid email/mobile or password');
+      }
+
+      const passwordValid = await bcrypt.compare(
+        password,
+        matrimonialProfile.password,
+      );
+      if (!passwordValid) {
+        throw new UnauthorizedException('Invalid email/mobile or password');
+      }
+
+      if (
+        String(matrimonialProfile.status).trim().toLowerCase() !== 'approved'
+      ) {
+        throw new ForbiddenException(
+          'Your matrimonial profile is awaiting administrator approval. We will email you when it is approved.',
+        );
+      }
+
+      const access_token = await this.jwtService.signAsync({
+        sub: matrimonialProfile.id,
+        id: matrimonialProfile.id,
+        member_id: null,
+        email: matrimonialProfile.email,
+        role: 'user',
+        account_type: 'matrimonial',
+        matrimonial_id: matrimonialProfile.id,
+        gender: matrimonialProfile.gender,
+      });
+      const { password: _password, ...safeProfile } = matrimonialProfile;
+
+      return {
+        message: 'Login successful',
+        access_token,
+        token_type: 'Bearer',
+        expires_in: '1d',
+        user: {
+          id: matrimonialProfile.id,
+          member_id: null,
+          full_name: matrimonialProfile.full_name,
+          email: matrimonialProfile.email,
+          mobile: matrimonialProfile.mobile,
+          role: 'user',
+          account_type: 'matrimonial',
+          matrimonial_id: matrimonialProfile.id,
+          gender: matrimonialProfile.gender,
+          matrimonial_status: matrimonialProfile.status,
+          photo: matrimonialProfile.photo,
+          matrimonial_profile: safeProfile,
+        },
+      };
     }
 
     const matrimonialProfile = await this.matrimonialRepository.findOne({
@@ -508,6 +566,41 @@ export class AuthService {
     accountType = 'member',
     matrimonialId?: number,
   ) {
+    if (accountType === 'matrimonial' && matrimonialId) {
+      const matrimonialProfile = await this.matrimonialRepository.findOne({
+        where: { id: matrimonialId },
+      });
+
+      if (!matrimonialProfile) {
+        throw new UnauthorizedException('Matrimonial profile not found');
+      }
+
+      const member = matrimonialProfile.member_id
+        ? await this.memberRepository.findOne({
+            where: { member_id: matrimonialProfile.member_id },
+          })
+        : null;
+      const { password: _password, ...safeMatrimonialProfile } =
+        matrimonialProfile;
+
+      return {
+        id: member?.id ?? matrimonialProfile.id,
+        member_id: matrimonialProfile.member_id,
+        full_name: member?.full_name || matrimonialProfile.full_name,
+        email: member?.email || matrimonialProfile.email,
+        mobile: member?.mobile || matrimonialProfile.mobile,
+        gender: member?.gender || matrimonialProfile.gender,
+        role: member?.role || 'user',
+        district: member?.district || null,
+        mandal: member?.mandal || null,
+        sangham: member?.sangham || null,
+        photo: member?.photo || matrimonialProfile.photo,
+        account_type: 'matrimonial',
+        matrimonial_id: matrimonialProfile.id,
+        matrimonial_profile: safeMatrimonialProfile,
+      };
+    }
+
     const member = await this.memberRepository.findOne({
       where: {
         id: userId,
@@ -542,32 +635,9 @@ export class AuthService {
       photo: member.photo,
     };
 
-    if (accountType !== 'matrimonial' || !matrimonialId) {
-      return {
-        ...profile,
-        account_type: 'member',
-      };
-    }
-
-    const matrimonialProfile = await this.matrimonialRepository.findOne({
-      where: {
-        id: matrimonialId,
-        member_id: member.member_id,
-      },
-    });
-
-    if (!matrimonialProfile) {
-      throw new UnauthorizedException('Matrimonial profile not found');
-    }
-
-    const { password: _password, ...safeMatrimonialProfile } =
-      matrimonialProfile;
-
     return {
       ...profile,
-      account_type: 'matrimonial',
-      matrimonial_id: matrimonialProfile.id,
-      matrimonial_profile: safeMatrimonialProfile,
+      account_type: 'member',
     };
   }
 

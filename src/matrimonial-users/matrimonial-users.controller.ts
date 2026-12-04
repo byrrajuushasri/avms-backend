@@ -111,6 +111,7 @@ export class MatrimonialUsersController {
       matrimonial_id?: number;
       gender?: 'Male' | 'Female';
       member_id?: string;
+      role?: string;
     };
 
     return this.matrimonialUsersService.findAll(user);

@@ -60,7 +60,7 @@ export class EmailService {
   async sendMatrimonySubmissionEmail(params: {
     email: string;
     name: string;
-    memberId: string;
+    memberId: string | null;
     matrimonialId: number;
   }): Promise<boolean> {
     const { email, name, memberId, matrimonialId } = params;
@@ -74,7 +74,7 @@ export class EmailService {
           <p>Dear ${this.escapeHtml(name)},</p>
           <p>We have received your matrimonial registration. It is pending administrator approval. We will notify you when it has been reviewed.</p>
           <p>After approval, sign in with the email address and password you provided during registration to view your profile and search approved profiles.</p>
-          <p><strong>Membership ID:</strong> ${this.escapeHtml(memberId)}</p>
+          ${memberId ? `<p><strong>Membership ID:</strong> ${this.escapeHtml(memberId)}</p>` : ''}
           <p><strong>Matrimonial ID:</strong> ${matrimonialId}</p>
           <p>Regards,<br /><strong>Telangana State Arya Vysya Mahasabha</strong></p>
         </div>
@@ -202,7 +202,7 @@ export class EmailService {
   async sendMatrimonyRegistrationEmail(params: {
     email: string;
     name: string;
-    memberId: string;
+    memberId: string | null;
     matrimonialId: number;
     registrationDate: Date;
     expiryDate: Date;
@@ -251,7 +251,7 @@ export class EmailService {
 
             <h3 style="color:#800018">Registration Details</h3>
             <p><strong style="color:#800018">Name:</strong> ${this.escapeHtml(name)}</p>
-            <p><strong style="color:#800018">Membership ID:</strong> ${this.escapeHtml(memberId)}</p>
+            ${memberId ? `<p><strong style="color:#800018">Membership ID:</strong> ${this.escapeHtml(memberId)}</p>` : ''}
             <p><strong style="color:#800018">Matrimonial ID:</strong> ${matrimonialId}</p>
             <p><strong style="color:#800018">Registration Date:</strong> ${formatDate(registrationDate)}</p>
             <p><strong style="color:#800018">Expiry Date:</strong> ${formatDate(expiryDate)}</p>
