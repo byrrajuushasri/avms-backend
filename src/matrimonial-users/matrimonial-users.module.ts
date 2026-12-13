@@ -7,11 +7,11 @@ import { MatrimonialProfileOwnerGuard } from './matrimonial-profile-owner.guard'
 
 import { MatrimonialUser } from './entities/matrimonial-user.entity';
 import { MatrimonialInterestRequest } from './entities/matrimonial-interest-request.entity';
-import { MembershipRegister } from '../membership-register/entities/membership-register.entity';
 
 import { EmailModule } from '../email/email.module';
 import { ActivityLogsModule } from '../activity-logs/activity-logs.module';
 import { AuthModule } from '../auth/auth.module';
+import { StorageModule } from '../storage/storage.module';
 import { JwtAuthGuard } from '../auth/jwt-auth.guard';
 import { RolesGuard } from '../auth/roles.guard';
 
@@ -20,12 +20,12 @@ import { RolesGuard } from '../auth/roles.guard';
     TypeOrmModule.forFeature([
       MatrimonialUser,
       MatrimonialInterestRequest,
-      MembershipRegister,
     ]),
 
     EmailModule,
     ActivityLogsModule,
     AuthModule,
+    StorageModule,
   ],
 
   controllers: [MatrimonialUsersController],

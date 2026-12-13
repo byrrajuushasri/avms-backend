@@ -1,96 +1,119 @@
 import {
   BadRequestException,
+  ConflictException,
   ForbiddenException,
   NotFoundException,
 } from '@nestjs/common';
 import { Repository } from 'typeorm';
 import { EmailService } from '../email/email.service';
 import { ActivityLogsService } from '../activity-logs/activity-logs.service';
-import { MembershipRegister } from '../membership-register/entities/membership-register.entity';
+import { StorageService } from '../storage/storage.service';
 import { MatrimonialInterestRequest } from './entities/matrimonial-interest-request.entity';
 import { MatrimonialUser } from './entities/matrimonial-user.entity';
 import { MatrimonialUsersService } from './matrimonial-users.service';
 
-describe('MatrimonialUsersService.findAll', () => {
-  const createService = (
-    members: Array<{
-      member_id: string;
-      gender: string;
-      mobile?: string;
-      email?: string;
-      full_name?: string;
-    }> = [],
-  ) => {
-    const profiles = [
-      {
-        id: 1,
-        member_id: 'male-member',
-        password: 'hashed-password',
-        preference_phone: '9000000001',
-        created_at: new Date(),
-      },
-      {
-        id: 2,
-        member_id: 'female-member',
-        password: 'hashed-password',
-        preference_phone: '9000000002',
-        created_at: new Date(),
-      },
-    ];
-    const userRepository = {
-      find: jest.fn().mockResolvedValue(profiles),
-      findOne: jest.fn(),
-    };
-    const memberRepository = {
-      findOne: jest.fn(({ where }: { where: { member_id: string } }) =>
-        Promise.resolve(
-          members.find((member) => member.member_id === where.member_id) ??
-            null,
-        ),
-      ),
-    };
-    const interestRequestRepository = {
-      create: jest.fn((request) => request),
-      find: jest.fn().mockResolvedValue([]),
-      findOne: jest.fn(),
-      save: jest.fn(),
-      createQueryBuilder: jest.fn(),
-    };
-    const emailService = {
-      sendInterestRequestAcceptedEmail: jest.fn().mockResolvedValue(true),
-      sendMatrimonyRequestReminderEmail: jest.fn().mockResolvedValue(true),
-    };
-    const service = new MatrimonialUsersService(
-      userRepository as unknown as Repository<MatrimonialUser>,
-      memberRepository as unknown as Repository<MembershipRegister>,
-      interestRequestRepository as unknown as Repository<MatrimonialInterestRequest>,
-      emailService as unknown as EmailService,
-      {} as ActivityLogsService,
-    );
+type ProfileFixture = Partial<MatrimonialUser> & { id: number };
 
-    return {
-      service,
-      userRepository,
-      memberRepository,
-      interestRequestRepository,
-      emailService,
-    };
+const maleProfile: ProfileFixture = {
+  id: 1,
+  member_id: null,
+  full_name: 'Male Person',
+  gender: 'Male',
+  email: 'male@example.com',
+  mobile: '9876543211',
+  status: 'Approved',
+  password: 'hashed-password',
+  preference_phone: '9000000001',
+  created_at: new Date('2026-01-02'),
+};
+
+const femaleProfile: ProfileFixture = {
+  id: 2,
+  member_id: null,
+  full_name: 'Female Person',
+  gender: 'Female',
+  email: 'female@example.com',
+  mobile: '9876543210',
+  status: 'Approved',
+  password: 'hashed-password',
+  preference_phone: '9000000002',
+  created_at: new Date('2026-01-01'),
+};
+
+const createService = (
+  fixtures: ProfileFixture[] = [maleProfile, femaleProfile],
+) => {
+  // Copy fixtures so a test that updates a profile cannot affect another.
+  const profiles = fixtures.map((profile) => ({ ...profile }));
+  const userRepository = {
+    find: jest.fn().mockResolvedValue(profiles),
+    findOne: jest.fn(({ where }: { where: { id?: number } }) =>
+      Promise.resolve(profiles.find((profile) => profile.id === where?.id) ?? null),
+    ),
+    save: jest.fn(async (profile: MatrimonialUser) => profile),
+    remove: jest.fn(),
   };
+  const interestRequestRepository = {
+    create: jest.fn((request) => request),
+    find: jest.fn().mockResolvedValue([]),
+    findOne: jest.fn().mockResolvedValue(null),
+    save: jest.fn(),
+    createQueryBuilder: jest.fn(),
+  };
+  const emailService = {
+    sendInterestRequestAcceptedEmail: jest.fn().mockResolvedValue(true),
+    sendMatrimonyRequestReminderEmail: jest.fn().mockResolvedValue(true),
+    sendMatrimonySubmissionEmail: jest.fn().mockResolvedValue(true),
+    sendMatrimonyRegistrationEmail: jest.fn().mockResolvedValue(true),
+  };
+  const activityLogsService = {
+    record: jest.fn().mockResolvedValue(undefined),
+  };
+  const storageService = {
+    uploadImage: jest
+      .fn()
+      .mockResolvedValue({ key: 'matrimonial/0b1c2d3e-uuid.jpg' }),
+  };
+  const service = new MatrimonialUsersService(
+    userRepository as unknown as Repository<MatrimonialUser>,
+    interestRequestRepository as unknown as Repository<MatrimonialInterestRequest>,
+    emailService as unknown as EmailService,
+    activityLogsService as unknown as ActivityLogsService,
+    storageService as unknown as StorageService,
+  );
 
+  return {
+    service,
+    userRepository,
+    interestRequestRepository,
+    emailService,
+    activityLogsService,
+    storageService,
+  };
+};
+
+const createCountQuery = (
+  rows: Array<{ profile_id: number; request_count: string; accepted_count: string }>,
+) => ({
+  select: jest.fn().mockReturnThis(),
+  addSelect: jest.fn().mockReturnThis(),
+  setParameter: jest.fn().mockReturnThis(),
+  groupBy: jest.fn().mockReturnThis(),
+  getRawMany: jest.fn().mockResolvedValue(rows),
+});
+
+describe('MatrimonialUsersService.findAll', () => {
   it.each([
-    ['female', 'female-member', 'Male'],
-    ['male', 'male-member', 'Female'],
+    ['female', 2, 'Male'],
+    ['male', 1, 'Female'],
   ])(
-    'filters %s members to opposite-gender profiles',
-    async (_description, memberId, expectedGender) => {
-      const { service } = createService([
-        { member_id: 'female-member', gender: 'Female' },
-        { member_id: 'male-member', gender: 'Male' },
-      ]);
+    'shows a %s Matrimony user only opposite-gender profiles',
+    async (_description, matrimonialId, expectedGender) => {
+      const { service } = createService();
 
       const result = await service.findAll({
-        account_type: 'member',
-        member_id: memberId,
+        account_type: 'matrimonial',
+        matrimonial_id: matrimonialId,
       });
 
       expect(result).toHaveLength(1);
@@ -98,44 +121,38 @@ describe('MatrimonialUsersService.findAll', () => {
     },
   );
 
-  it('does not return all profiles when the caller gender cannot be resolved', async () => {
-    const { service, userRepository, memberRepository } = createService();
+  it('requires a Matrimony login (Membership IDs are not accepted)', async () => {
+    const { service, userRepository } = createService();
 
-    await expect(service.findAll({ account_type: 'member' })).rejects.toThrow(
-      ForbiddenException,
-    );
+    await expect(
+      service.findAll({ account_type: 'member', member_id: 'AVMS0001' }),
+    ).rejects.toThrow(ForbiddenException);
     expect(userRepository.find).not.toHaveBeenCalled();
   });
 
-  it('filters using gender from the login token', async () => {
+  it('hides profiles that are not approved', async () => {
     const { service } = createService([
-      { member_id: 'female-member', gender: 'Female' },
-      { member_id: 'male-member', gender: 'Male' },
+      maleProfile,
+      { ...femaleProfile, status: 'Pending' },
+      { ...femaleProfile, id: 3, status: 'Rejected' },
+      { ...femaleProfile, id: 4, status: 'Approved' },
     ]);
 
-    const result = await service.findAll({ gender: 'Female' });
+    const result = await service.findAll({
+      account_type: 'matrimonial',
+      matrimonial_id: 1,
+    });
 
-    expect(result).toHaveLength(1);
-    expect(result[0].gender).toBe('Male');
+    expect(result.map((profile) => profile.id)).toEqual([4]);
   });
 
   it('does not expose contact details or private credentials', async () => {
-    const { service } = createService([
-      {
-        member_id: 'female-member',
-        gender: 'Female',
-        mobile: '9876543210',
-        email: 'private@example.com',
-      },
-      {
-        member_id: 'male-member',
-        gender: 'Male',
-        mobile: '9876543211',
-        email: 'owner@example.com',
-      },
-    ]);
+    const { service } = createService();
 
-    const profiles = await service.findAll({ gender: 'Female' });
+    const profiles = await service.findAll({
+      account_type: 'matrimonial',
+      matrimonial_id: 2,
+    });
 
     expect(profiles[0]).not.toHaveProperty('mobile');
     expect(profiles[0]).not.toHaveProperty('email');
@@ -143,59 +160,50 @@ describe('MatrimonialUsersService.findAll', () => {
     expect(profiles[0]).not.toHaveProperty('preference_phone');
   });
 
-  it('includes phone numbers for both genders in admin listings only', async () => {
+  it('gives admins every registration with contact details but no password', async () => {
     const { service } = createService([
-      {
-        member_id: 'female-member',
-        gender: 'Female',
-        mobile: '9876543210',
-      },
-      {
-        member_id: 'male-member',
-        gender: 'Male',
-        mobile: '9876543211',
-      },
+      maleProfile,
+      { ...femaleProfile, status: 'Pending' },
     ]);
 
-    const profiles = await service.findAll({
-      gender: 'Female',
-      role: 'super_admin',
-    });
+    const profiles = (await service.findAll({ role: 'super_admin' })) as Array<
+      Partial<MatrimonialUser>
+    >;
 
     expect(profiles).toHaveLength(2);
     expect(profiles.map((profile) => profile.mobile)).toEqual([
       '9876543211',
       '9876543210',
     ]);
-    expect(profiles[0]).not.toHaveProperty('email');
-  });
-
-  it('lets admins list profiles even when their account has no gender', async () => {
-    const { service } = createService([
-      { member_id: 'female-member', gender: 'Female' },
-      { member_id: 'male-member', gender: 'Male' },
+    expect(profiles.map((profile) => profile.email)).toEqual([
+      'male@example.com',
+      'female@example.com',
     ]);
-
-    const profiles = await service.findAll({ role: 'super_admin' });
-
-    expect(profiles).toHaveLength(2);
-  });
-
-  it('does not expose credentials or volunteer contact for a single profile', async () => {
-    const { service, userRepository } = createService([
-      {
-        member_id: 'male-member',
-        gender: 'Male',
-        mobile: '9876543211',
-        email: 'private@example.com',
-      },
-    ]);
-    userRepository.findOne.mockResolvedValue({
-      id: 1,
-      member_id: 'male-member',
-      password: 'hashed-password',
-      preference_phone: '9000000001',
+    expect(profiles[1]).toMatchObject({ status: 'Pending' });
+    profiles.forEach((profile) => {
+      expect(profile).not.toHaveProperty('password');
+      expect(profile).toHaveProperty('registered_at');
     });
+  });
+});
+
+describe('MatrimonialUsersService.findOne', () => {
+  it('returns not found for a non-numeric id', async () => {
+    const { service } = createService();
+
+    await expect(service.findOne('AVMS0001', { role: 'super_admin' })).rejects.toThrow(
+      NotFoundException,
+    );
+  });
+
+  it('denies access to an unauthenticated caller', async () => {
+    const { service } = createService();
+
+    await expect(service.findOne(2, undefined)).rejects.toThrow(ForbiddenException);
+  });
+
+  it('does not expose credentials or volunteer contact to the owner', async () => {
+    const { service } = createService();
 
     const profile = await service.findOne(1, {
       account_type: 'matrimonial',
@@ -204,91 +212,28 @@ describe('MatrimonialUsersService.findAll', () => {
 
     expect(profile).not.toHaveProperty('password');
     expect(profile).not.toHaveProperty('preference_phone');
-  });
-
-  it('exposes contact details to the profile owner', async () => {
-    const { service, userRepository, memberRepository } = createService();
-    userRepository.findOne.mockResolvedValue({
-      id: 2,
-      member_id: 'female-member',
-      password: 'hashed-password',
-    });
-    memberRepository.findOne.mockResolvedValue({
-      member_id: 'female-member',
-      mobile: '9876543210',
-      email: 'profile@example.com',
-    });
-
-    const profile = await service.findOne(2, {
-      account_type: 'matrimonial',
-      matrimonial_id: 2,
-    });
-
     expect(profile).toMatchObject({
-      email: 'profile@example.com',
-      mobile: '9876543210',
+      email: 'male@example.com',
+      mobile: '9876543211',
     });
   });
 
-  it('returns edited matrimonial personal fields ahead of linked member values', async () => {
-    const { service, userRepository, memberRepository } = createService();
-    userRepository.findOne.mockResolvedValue({
-      id: 2,
-      member_id: 'female-member',
-      full_name: 'Edited Name',
-      surname: 'Edited Surname',
-      mobile: '9000000000',
-      email: 'edited@example.com',
-      gender: 'Female',
-      occupation: 'Designer',
-      date_of_birth: '1997-04-12',
-      gotram: 'Kasyapa',
-      location: 'Hyderabad',
-      preference_phone: '9000012345',
-    });
-    memberRepository.findOne.mockResolvedValue({
-      member_id: 'female-member',
-      full_name: 'Original Name',
-      mobile: '9888888888',
-      email: 'original@example.com',
-      gender: 'Female',
-      occupation: 'Teacher',
-      date_of_birth: '1990-01-01',
-    } as MembershipRegister);
+  it('gives admins the full record including the volunteer phone', async () => {
+    const { service } = createService();
 
     const profile = await service.findOne(2, { role: 'super_admin' });
 
     expect(profile).toMatchObject({
-      full_name: 'Edited Name',
-      surname: 'Edited Surname',
-      mobile: '9000000000',
-      email: 'edited@example.com',
-      gender: 'Female',
-      occupation: 'Designer',
-      date_of_birth: '1997-04-12',
-      gotram: 'Kasyapa',
-      location: 'Hyderabad',
-      preference_phone: '9000012345',
+      full_name: 'Female Person',
+      email: 'female@example.com',
+      mobile: '9876543210',
+      preference_phone: '9000000002',
     });
+    expect(profile).not.toHaveProperty('password');
   });
 
   it('exposes contact details to an accepted connection only', async () => {
-    const {
-      service,
-      userRepository,
-      memberRepository,
-      interestRequestRepository,
-    } = createService();
-    userRepository.findOne.mockResolvedValue({
-      id: 2,
-      member_id: 'female-member',
-      password: 'hashed-password',
-    });
-    memberRepository.findOne.mockResolvedValue({
-      member_id: 'female-member',
-      mobile: '9876543210',
-      email: 'profile@example.com',
-    });
+    const { service, interestRequestRepository } = createService();
     interestRequestRepository.findOne.mockResolvedValue({
       id: 25,
       sender_profile_id: 1,
@@ -302,47 +247,23 @@ describe('MatrimonialUsersService.findAll', () => {
     });
 
     expect(profile).toMatchObject({
-      email: 'profile@example.com',
+      email: 'female@example.com',
       mobile: '9876543210',
     });
   });
 
-  it('finds a profile by member ID', async () => {
-    const { service, userRepository } = createService([
-      { member_id: 'male-member', gender: 'Male' },
-    ]);
-    userRepository.findOne.mockImplementation(
-      async ({ where }: { where: { id?: number; member_id?: string } }) =>
-        where.member_id === 'male-member'
-          ? {
-              id: 1,
-              member_id: 'male-member',
-              password: 'hashed-password',
-              preference_phone: '9000000001',
-            }
-          : null,
-    );
+  it('blocks a Matrimony user without an accepted request', async () => {
+    const { service } = createService();
 
-    const profile = await service.findOne('male-member', {
-      member_id: 'male-member',
-    });
-
-    expect(userRepository.findOne).toHaveBeenCalledWith({
-      where: { member_id: 'male-member' },
-    });
-    expect(profile?.id).toBe(1);
-    expect(profile).not.toHaveProperty('password');
-    expect(profile).not.toHaveProperty('preference_phone');
+    await expect(
+      service.findOne(2, { account_type: 'matrimonial', matrimonial_id: 1 }),
+    ).rejects.toThrow(ForbiddenException);
   });
+});
 
+describe('MatrimonialUsersService interest requests', () => {
   it('creates a pending request from the authenticated profile', async () => {
-    const { service, userRepository, interestRequestRepository } =
-      createService();
-    userRepository.findOne.mockImplementation(
-      async ({ where }: { where: { id?: number } }) =>
-        where.id === 1 ? { id: 1, member_id: 'male-member' } : { id: 2 },
-    );
-    interestRequestRepository.findOne.mockResolvedValue(null);
+    const { service, interestRequestRepository } = createService();
     interestRequestRepository.save.mockImplementation(async (request) => ({
       id: 25,
       ...request,
@@ -358,33 +279,19 @@ describe('MatrimonialUsersService.findAll', () => {
       recipient_profile_id: 2,
       status: 'Pending',
     });
-    expect(result.request).toMatchObject({
-      id: 25,
-      sender_profile_id: 1,
-      recipient_profile_id: 2,
-      status: 'Pending',
-    });
+    expect(result.request).toMatchObject({ id: 25, status: 'Pending' });
+  });
+
+  it('does not let a Membership-only token send requests', async () => {
+    const { service } = createService();
+
+    await expect(
+      service.sendInterestRequest(2, { account_type: 'member', member_id: 'AVMS0001' }),
+    ).rejects.toThrow(ForbiddenException);
   });
 
   it('allows only the recipient to accept a request and returns the sender profile', async () => {
-    const {
-      service,
-      userRepository,
-      interestRequestRepository,
-      emailService,
-    } = createService([
-      {
-        member_id: 'male-member',
-        gender: 'Male',
-        email: 'requester@example.com',
-        full_name: 'Requester',
-      },
-      {
-        member_id: 'female-member',
-        gender: 'Female',
-        full_name: 'Recipient',
-      },
-    ]);
+    const { service, interestRequestRepository, emailService } = createService();
     const request = {
       id: 25,
       sender_profile_id: 1,
@@ -392,13 +299,10 @@ describe('MatrimonialUsersService.findAll', () => {
       status: 'Pending',
       created_at: new Date(),
     };
-    userRepository.findOne.mockImplementation(
-      async ({ where }: { where: { id?: number } }) =>
-        where.id === 2
-          ? { id: 2, member_id: 'female-member' }
-          : { id: 1, member_id: 'male-member', password: 'secret' },
+    interestRequestRepository.findOne.mockImplementation(
+      async ({ where }: { where: unknown }) =>
+        Array.isArray(where) ? { ...request, status: 'Accepted' } : request,
     );
-    interestRequestRepository.findOne.mockResolvedValue(request);
     interestRequestRepository.save.mockImplementation(async (saved) => saved);
 
     const result = await service.acceptInterestRequest(25, {
@@ -407,32 +311,21 @@ describe('MatrimonialUsersService.findAll', () => {
     });
 
     expect(request.status).toBe('Accepted');
-    expect(interestRequestRepository.save).toHaveBeenCalledWith(request);
     expect(result.profile).toMatchObject({ id: 1 });
     expect(result.profile).not.toHaveProperty('password');
     expect(result).toMatchObject({
       email_sent: true,
-      message:
-        'Interest request accepted. The requester has been notified by email.',
+      message: 'Interest request accepted. The requester has been notified by email.',
     });
     expect(emailService.sendInterestRequestAcceptedEmail).toHaveBeenCalledWith({
-      email: 'requester@example.com',
-      name: 'Requester',
-      acceptedByName: 'Recipient',
+      email: 'male@example.com',
+      name: 'Male Person',
+      acceptedByName: 'Female Person',
     });
   });
 
   it('keeps acceptance successful when the notification email fails', async () => {
-    const { service, userRepository, interestRequestRepository, emailService } =
-      createService([
-        {
-          member_id: 'male-member',
-          gender: 'Male',
-          email: 'requester@example.com',
-          full_name: 'Requester',
-        },
-        { member_id: 'female-member', gender: 'Female', full_name: 'Recipient' },
-      ]);
+    const { service, interestRequestRepository, emailService } = createService();
     emailService.sendInterestRequestAcceptedEmail.mockResolvedValue(false);
     const request = {
       id: 25,
@@ -441,13 +334,10 @@ describe('MatrimonialUsersService.findAll', () => {
       status: 'Pending',
       created_at: new Date(),
     };
-    userRepository.findOne.mockImplementation(
-      async ({ where }: { where: { id?: number } }) =>
-        where.id === 2
-          ? { id: 2, member_id: 'female-member' }
-          : { id: 1, member_id: 'male-member', password: 'secret' },
+    interestRequestRepository.findOne.mockImplementation(
+      async ({ where }: { where: unknown }) =>
+        Array.isArray(where) ? { ...request, status: 'Accepted' } : request,
     );
-    interestRequestRepository.findOne.mockResolvedValue(request);
     interestRequestRepository.save.mockImplementation(async (saved) => saved);
 
     const result = await service.acceptInterestRequest(25, {
@@ -455,7 +345,6 @@ describe('MatrimonialUsersService.findAll', () => {
       matrimonial_id: 2,
     });
 
-    expect(request.status).toBe('Accepted');
     expect(result).toMatchObject({
       email_sent: false,
       message:
@@ -464,21 +353,14 @@ describe('MatrimonialUsersService.findAll', () => {
   });
 
   it('does not resend an email when an already accepted request is retried', async () => {
-    const { service, userRepository, interestRequestRepository, emailService } =
-      createService();
-    const request = {
+    const { service, interestRequestRepository, emailService } = createService();
+    interestRequestRepository.findOne.mockResolvedValue({
       id: 25,
       sender_profile_id: 1,
       recipient_profile_id: 2,
       status: 'Accepted',
       created_at: new Date(),
-    };
-    userRepository.findOne.mockImplementation(
-      async ({ where }: { where: { id?: number } }) =>
-        where.id === 2 ? { id: 2, member_id: 'female-member' } : { id: 1 },
-    );
-    interestRequestRepository.findOne.mockResolvedValue(request);
-    interestRequestRepository.save.mockImplementation(async (saved) => saved);
+    });
 
     const result = await service.acceptInterestRequest(25, {
       account_type: 'matrimonial',
@@ -489,188 +371,12 @@ describe('MatrimonialUsersService.findAll', () => {
     expect(emailService.sendInterestRequestAcceptedEmail).not.toHaveBeenCalled();
   });
 
-  it('returns incoming request totals and the pending count', async () => {
-    const { service, userRepository, interestRequestRepository } =
-      createService();
-    userRepository.findOne.mockImplementation(
-      async ({ where }: { where: { id?: number } }) =>
-        where.id === 1 ? { id: 1 } : { id: 2 },
-    );
-    interestRequestRepository.find.mockResolvedValue([
-      {
-        id: 25,
-        sender_profile_id: 1,
-        recipient_profile_id: 2,
-        status: 'Pending',
-        created_at: new Date(),
-      },
-      {
-        id: 26,
-        sender_profile_id: 3,
-        recipient_profile_id: 2,
-        status: 'Accepted',
-        created_at: new Date(),
-      },
-    ]);
-    jest
-      .spyOn(service, 'findOne')
-      .mockResolvedValue({ id: 1 } as MatrimonialUser);
-
-    const result = await service.getReceivedRequests({
-      account_type: 'matrimonial',
-      matrimonial_id: 2,
-    });
-
-    expect(result.counts).toEqual({
-      likes: 2,
-      requests: 1,
-      accepted: 1,
-    });
-    expect(result.requests).toHaveLength(2);
-    expect(result.requests[0].profile).toMatchObject({ id: 1 });
-  });
-
-  it('returns sent and received request totals for each profile', async () => {
-    const { service, interestRequestRepository } = createService();
-    const createCountQuery = (
-      rows: Array<{
-        profile_id: number;
-        request_count: string;
-        accepted_count: string;
-      }>,
-    ) => ({
-      select: jest.fn().mockReturnThis(),
-      addSelect: jest.fn().mockReturnThis(),
-      setParameter: jest.fn().mockReturnThis(),
-      groupBy: jest.fn().mockReturnThis(),
-      getRawMany: jest.fn().mockResolvedValue(rows),
-    });
-
-    interestRequestRepository.createQueryBuilder
-      .mockReturnValueOnce(
-        createCountQuery([
-          { profile_id: 1, request_count: '3', accepted_count: '1' },
-          { profile_id: 2, request_count: '1', accepted_count: '0' },
-        ]),
-      )
-      .mockReturnValueOnce(
-        createCountQuery([
-          { profile_id: 1, request_count: '2', accepted_count: '1' },
-          { profile_id: 3, request_count: '4', accepted_count: '3' },
-        ]),
-      );
-
-    const result = await service.getAdminRequestCounts();
-
-    expect(result).toEqual([
-      {
-        profile_id: 1,
-        requests_sent: 3,
-        requests_sent_accepted: 1,
-        requests_received: 2,
-        requests_received_accepted: 1,
-      },
-      {
-        profile_id: 2,
-        requests_sent: 1,
-        requests_sent_accepted: 0,
-        requests_received: 0,
-        requests_received_accepted: 0,
-      },
-      {
-        profile_id: 3,
-        requests_sent: 0,
-        requests_sent_accepted: 0,
-        requests_received: 4,
-        requests_received_accepted: 3,
-      },
-    ]);
-  });
-
-  it('emails the profile owner using current sent and received request totals', async () => {
-    const { service, userRepository, interestRequestRepository, emailService } =
-      createService([
-        {
-          member_id: 'male-member',
-          gender: 'Male',
-          email: 'member@example.com',
-          full_name: 'Member Name',
-        },
-      ]);
-    userRepository.findOne.mockResolvedValue({
-      id: 1,
-      member_id: 'male-member',
-    });
-    const createCountQuery = (
-      rows: Array<{
-        profile_id: number;
-        request_count: string;
-        accepted_count: string;
-      }>,
-    ) => ({
-      select: jest.fn().mockReturnThis(),
-      addSelect: jest.fn().mockReturnThis(),
-      setParameter: jest.fn().mockReturnThis(),
-      groupBy: jest.fn().mockReturnThis(),
-      getRawMany: jest.fn().mockResolvedValue(rows),
-    });
-    interestRequestRepository.createQueryBuilder
-      .mockReturnValueOnce(
-        createCountQuery([
-          { profile_id: 1, request_count: '4', accepted_count: '2' },
-        ]),
-      )
-      .mockReturnValueOnce(
-        createCountQuery([
-          { profile_id: 1, request_count: '3', accepted_count: '1' },
-        ]),
-      );
-
-    await expect(service.sendRequestReminder(1)).resolves.toEqual({
-      email_sent: true,
-      message: 'Matrimony profile reminder email sent successfully.',
-    });
-    expect(emailService.sendMatrimonyRequestReminderEmail).toHaveBeenCalledWith(
-      {
-        email: 'member@example.com',
-        name: 'Member Name',
-        requestsSent: 4,
-        requestsSentAccepted: 2,
-        requestsReceived: 3,
-        requestsReceivedAccepted: 1,
-      },
-    );
-  });
-
-  it('does not send a reminder when the profile has no member email', async () => {
-    const { service, userRepository, interestRequestRepository, emailService } =
-      createService();
-    userRepository.findOne.mockResolvedValue({
-      id: 1,
-      member_id: 'male-member',
-    });
-
-    await expect(service.sendRequestReminder(1)).rejects.toThrow(
-      BadRequestException,
-    );
-    expect(interestRequestRepository.createQueryBuilder).not.toHaveBeenCalled();
-    expect(emailService.sendMatrimonyRequestReminderEmail).not.toHaveBeenCalled();
-  });
-
-  it('returns not found when a reminder targets an unknown profile', async () => {
-    const { service, userRepository, emailService } = createService();
-    userRepository.findOne.mockResolvedValue(null);
-
-    await expect(service.sendRequestReminder(999)).rejects.toThrow(
-      NotFoundException,
-    );
-    expect(emailService.sendMatrimonyRequestReminderEmail).not.toHaveBeenCalled();
-  });
-
   it('prevents a non-recipient from accepting an interest request', async () => {
-    const { service, userRepository, interestRequestRepository } =
-      createService();
-    userRepository.findOne.mockResolvedValue({ id: 3 });
+    const { service, interestRequestRepository } = createService([
+      maleProfile,
+      femaleProfile,
+      { ...femaleProfile, id: 3 },
+    ]);
     interestRequestRepository.findOne.mockResolvedValue({
       id: 25,
       sender_profile_id: 1,
@@ -686,44 +392,90 @@ describe('MatrimonialUsersService.findAll', () => {
     ).rejects.toThrow(ForbiddenException);
     expect(interestRequestRepository.save).not.toHaveBeenCalled();
   });
+
+  it('returns incoming request totals and the pending count', async () => {
+    const { service, interestRequestRepository } = createService();
+    interestRequestRepository.find.mockResolvedValue([
+      { id: 25, sender_profile_id: 1, recipient_profile_id: 2, status: 'Pending', created_at: new Date() },
+      { id: 26, sender_profile_id: 3, recipient_profile_id: 2, status: 'Accepted', created_at: new Date() },
+    ]);
+
+    const result = await service.getReceivedRequests({
+      account_type: 'matrimonial',
+      matrimonial_id: 2,
+    });
+
+    expect(result.counts).toEqual({ likes: 2, requests: 1, accepted: 1 });
+    expect(result.requests).toHaveLength(2);
+    expect(result.requests[0].profile).toMatchObject({ id: 1, full_name: 'Male Person' });
+  });
+
+  it('returns sent and received request totals for each profile', async () => {
+    const { service, interestRequestRepository } = createService();
+    interestRequestRepository.createQueryBuilder
+      .mockReturnValueOnce(
+        createCountQuery([
+          { profile_id: 1, request_count: '3', accepted_count: '1' },
+          { profile_id: 2, request_count: '1', accepted_count: '0' },
+        ]),
+      )
+      .mockReturnValueOnce(
+        createCountQuery([
+          { profile_id: 1, request_count: '2', accepted_count: '1' },
+          { profile_id: 3, request_count: '4', accepted_count: '3' },
+        ]),
+      );
+
+    await expect(service.getAdminRequestCounts()).resolves.toEqual([
+      { profile_id: 1, requests_sent: 3, requests_sent_accepted: 1, requests_received: 2, requests_received_accepted: 1 },
+      { profile_id: 2, requests_sent: 1, requests_sent_accepted: 0, requests_received: 0, requests_received_accepted: 0 },
+      { profile_id: 3, requests_sent: 0, requests_sent_accepted: 0, requests_received: 4, requests_received_accepted: 3 },
+    ]);
+  });
+
+  it('emails the profile owner using current sent and received request totals', async () => {
+    const { service, interestRequestRepository, emailService } = createService();
+    interestRequestRepository.createQueryBuilder
+      .mockReturnValueOnce(
+        createCountQuery([{ profile_id: 1, request_count: '4', accepted_count: '2' }]),
+      )
+      .mockReturnValueOnce(
+        createCountQuery([{ profile_id: 1, request_count: '3', accepted_count: '1' }]),
+      );
+
+    await expect(service.sendRequestReminder(1)).resolves.toEqual({
+      email_sent: true,
+      message: 'Matrimony profile reminder email sent successfully.',
+    });
+    expect(emailService.sendMatrimonyRequestReminderEmail).toHaveBeenCalledWith({
+      email: 'male@example.com',
+      name: 'Male Person',
+      requestsSent: 4,
+      requestsSentAccepted: 2,
+      requestsReceived: 3,
+      requestsReceivedAccepted: 1,
+    });
+  });
+
+  it('does not send a reminder when the profile has no email', async () => {
+    const { service, interestRequestRepository, emailService } = createService([
+      { ...maleProfile, email: null },
+    ]);
+
+    await expect(service.sendRequestReminder(1)).rejects.toThrow(BadRequestException);
+    expect(interestRequestRepository.createQueryBuilder).not.toHaveBeenCalled();
+    expect(emailService.sendMatrimonyRequestReminderEmail).not.toHaveBeenCalled();
+  });
+
+  it('returns not found when a reminder targets an unknown profile', async () => {
+    const { service, emailService } = createService();
+
+    await expect(service.sendRequestReminder(999)).rejects.toThrow(NotFoundException);
+    expect(emailService.sendMatrimonyRequestReminderEmail).not.toHaveBeenCalled();
+  });
 });
 
 describe('MatrimonialUsersService.register', () => {
-  const createRegistrationService = () => {
-    const userRepository = {
-      findOne: jest.fn().mockResolvedValue(null),
-      save: jest.fn(async (user: MatrimonialUser) => ({
-        ...user,
-        id: 17,
-      })),
-    };
-    const memberRepository = {
-      findOne: jest.fn().mockResolvedValue(null),
-      save: jest.fn(),
-    };
-    const emailService = {
-      sendMatrimonySubmissionEmail: jest.fn().mockResolvedValue(true),
-    };
-    const activityLogsService = {
-      record: jest.fn().mockResolvedValue(undefined),
-    };
-    const service = new MatrimonialUsersService(
-      userRepository as unknown as Repository<MatrimonialUser>,
-      memberRepository as unknown as Repository<MembershipRegister>,
-      {} as Repository<MatrimonialInterestRequest>,
-      emailService as unknown as EmailService,
-      activityLogsService as unknown as ActivityLogsService,
-    );
-
-    return {
-      service,
-      userRepository,
-      memberRepository,
-      emailService,
-      activityLogsService,
-    };
-  };
-
   const standaloneDetails = {
     full_name: 'Test Person',
     surname: 'Test',
@@ -740,13 +492,17 @@ describe('MatrimonialUsersService.register', () => {
   };
   const photo = { filename: 'profile.jpg' } as Express.Multer.File;
 
-  it('registers a standalone profile without membership verification', async () => {
-    const {
-      service,
-      userRepository,
-      memberRepository,
-      emailService,
-    } = createRegistrationService();
+  const createRegistrationService = () => {
+    const context = createService([]);
+    context.userRepository.save.mockImplementation(
+      async (user: MatrimonialUser) => ({ ...user, id: 17 }) as MatrimonialUser,
+    );
+    return context;
+  };
+
+  it('registers a standalone profile without any Membership data', async () => {
+    const { service, userRepository, emailService, storageService } =
+      createRegistrationService();
 
     const result = await service.register(standaloneDetails, photo);
 
@@ -758,17 +514,23 @@ describe('MatrimonialUsersService.register', () => {
         full_name: 'Test Person',
         email: 'test@example.com',
         gender: 'Female',
+        status: 'Pending',
       },
     });
-    expect(memberRepository.findOne).not.toHaveBeenCalled();
     expect(userRepository.save).toHaveBeenCalledWith(
       expect.objectContaining({
         member_id: null,
         full_name: 'Test Person',
         email: 'test@example.com',
-        photo: '/uploads/matrimonial/profile.jpg',
+        photo: 'matrimonial/0b1c2d3e-uuid.jpg',
+        status: 'Pending',
       }),
     );
+    // Photos go to the storage bucket, not the server disk.
+    expect(storageService.uploadImage).toHaveBeenCalledWith(photo, 'matrimonial');
+    const saved = userRepository.save.mock.calls[0][0] as MatrimonialUser;
+    expect(saved.password).not.toBe('strong-pass');
+    expect(saved.password).toMatch(/^\$2[aby]\$/);
     expect(emailService.sendMatrimonySubmissionEmail).toHaveBeenCalledWith({
       email: 'test@example.com',
       name: 'Test Person',
@@ -777,20 +539,129 @@ describe('MatrimonialUsersService.register', () => {
     });
   });
 
-  it('rejects duplicate standalone email or mobile registrations', async () => {
+  it('ignores a Membership ID sent with the registration', async () => {
     const { service, userRepository } = createRegistrationService();
-    userRepository.findOne.mockResolvedValue({
+
+    await service.register({ ...standaloneDetails, member_id: 'AVMS0001' }, photo);
+
+    expect(userRepository.save).toHaveBeenCalledWith(
+      expect.objectContaining({ member_id: null }),
+    );
+  });
+
+  it('rejects a duplicate email without revealing the existing account', async () => {
+    const { service, userRepository } = createRegistrationService();
+    userRepository.findOne.mockResolvedValueOnce({
       id: 2,
-      member_id: null,
       full_name: 'Existing Profile',
     } as MatrimonialUser);
 
     const result = await service.register(standaloneDetails, photo);
 
-    expect(result).toMatchObject({
-      success: false,
-      alreadyRegistered: true,
-    });
+    expect(result).toMatchObject({ success: false, alreadyRegistered: true });
+    expect(result).not.toHaveProperty('data');
     expect(userRepository.save).not.toHaveBeenCalled();
+  });
+
+  it('rejects a duplicate mobile number', async () => {
+    const { service, userRepository } = createRegistrationService();
+    userRepository.findOne
+      .mockResolvedValueOnce(null)
+      .mockResolvedValueOnce({ id: 2 } as MatrimonialUser);
+
+    const result = await service.register(standaloneDetails, photo);
+
+    expect(result).toMatchObject({ success: false, alreadyRegistered: true });
+    expect(userRepository.save).not.toHaveBeenCalled();
+  });
+
+  it('treats a unique-index violation as a duplicate email', async () => {
+    const { service, userRepository } = createRegistrationService();
+    userRepository.save.mockRejectedValueOnce({ code: 'ER_DUP_ENTRY' });
+
+    const result = await service.register(standaloneDetails, photo);
+
+    expect(result).toMatchObject({ success: false, alreadyRegistered: true });
+  });
+
+  it.each([
+    [{ password: '123' }, 'password'],
+    [{ email: 'not-an-email' }, 'email'],
+    [{ full_name: '' }, 'full name'],
+  ])('rejects invalid input (%j)', async (override, _label) => {
+    const { service, userRepository } = createRegistrationService();
+
+    await expect(
+      service.register({ ...standaloneDetails, ...override }, photo),
+    ).rejects.toThrow(BadRequestException);
+    expect(userRepository.save).not.toHaveBeenCalled();
+  });
+
+  it('requires a photo', async () => {
+    const { service } = createRegistrationService();
+
+    await expect(service.register(standaloneDetails, undefined)).rejects.toThrow(
+      BadRequestException,
+    );
+  });
+});
+
+describe('MatrimonialUsersService admin management', () => {
+  it('approves a pending profile without any Membership record', async () => {
+    const { service, emailService } = createService([
+      { ...femaleProfile, status: 'Pending', approved_at: null, expiry_date: null },
+    ]);
+
+    const result = await service.approve(2);
+
+    expect(result).toMatchObject({
+      success: true,
+      data: { id: 2, status: 'Approved', email: 'female@example.com' },
+    });
+    expect(emailService.sendMatrimonyRegistrationEmail).toHaveBeenCalledWith(
+      expect.objectContaining({ email: 'female@example.com', matrimonialId: 2 }),
+    );
+  });
+
+  it.each(['Rejected', 'Inactive', 'Pending'])(
+    'sets status to %s',
+    async (status) => {
+      const { service, userRepository } = createService();
+
+      const result = await service.setStatus(2, status);
+
+      expect(result).toMatchObject({ success: true, data: { id: 2, status } });
+      expect(userRepository.save).toHaveBeenCalledWith(
+        expect.objectContaining({ id: 2, status }),
+      );
+    },
+  );
+
+  it('rejects an unknown status', async () => {
+    const { service } = createService();
+
+    await expect(service.setStatus(2, 'Deleted')).rejects.toThrow(BadRequestException);
+  });
+
+  it('blocks changing a profile email to one used by another account', async () => {
+    const { service, userRepository } = createService();
+    userRepository.findOne.mockImplementation(
+      ({ where }: { where: { id?: number } }) =>
+        Promise.resolve(where?.id === 2 ? femaleProfile : maleProfile),
+    );
+
+    await expect(
+      service.update(2, { email: 'MALE@example.com' }),
+    ).rejects.toThrow(ConflictException);
+    expect(userRepository.save).not.toHaveBeenCalled();
+  });
+
+  it('never returns the password hash after an update', async () => {
+    const { service } = createService();
+
+    const result = await service.update(2, { occupation: 'Doctor' });
+
+    expect(result.data).not.toHaveProperty('password');
+    expect(result.data).toMatchObject({ occupation: 'Doctor' });
   });
 });

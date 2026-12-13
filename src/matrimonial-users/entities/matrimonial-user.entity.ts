@@ -2,11 +2,14 @@ import {
   Entity,
   PrimaryGeneratedColumn,
   Column,
+  Index,
   CreateDateColumn,
   UpdateDateColumn,
 } from 'typeorm';
 
+// Unique email: see database/migrations/20261213_separate_matrimony_from_membership.sql
 @Entity('matrimonial')
+@Index('UQ_matrimonial_email', ['email'], { unique: true })
 export class MatrimonialUser {
   @PrimaryGeneratedColumn()
   id: number;

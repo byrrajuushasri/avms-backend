@@ -1,4 +1,8 @@
-import { ForbiddenException } from '@nestjs/common';
+import {
+  ForbiddenException,
+  NotFoundException,
+  UnauthorizedException,
+} from '@nestjs/common';
 import { Repository } from 'typeorm';
 import * as bcrypt from 'bcrypt';
 import { JwtService } from '@nestjs/jwt';
@@ -10,7 +14,9 @@ import { ActivityLogsService } from '../activity-logs/activity-logs.service';
 import { AuthService } from './auth.service';
 
 jest.mock('bcrypt', () => ({ compare: jest.fn() }));
-const comparePassword = jest.mocked(bcrypt.compare);
+const comparePassword = jest.mocked(
+  bcrypt.compare as (data: string, encrypted: string) => Promise<boolean>,
+);
 
 describe('AuthService standalone matrimonial accounts', () => {
   const profile: Partial<MatrimonialUser> = {
@@ -65,7 +71,9 @@ describe('AuthService standalone matrimonial accounts', () => {
       matrimonial_id: 17,
       full_name: 'Test Person',
     });
-    expect(result.user.matrimonial_profile).not.toHaveProperty('password');
+    expect(
+      (result.user as { matrimonial_profile?: object }).matrimonial_profile,
+    ).not.toHaveProperty('password');
     expect(memberRepository.findOne).toHaveBeenCalledTimes(1);
     expect(jwtService.signAsync).toHaveBeenCalledWith(
       expect.objectContaining({
@@ -101,6 +109,81 @@ describe('AuthService standalone matrimonial accounts', () => {
       matrimonial_id: 17,
       full_name: 'Test Person',
     });
+    expect(memberRepository.findOne).not.toHaveBeenCalled();
+  });
+
+  it('Matrimony login uses only the Matrimony table', async () => {
+    comparePassword.mockResolvedValue(true);
+    const { service, memberRepository, jwtService } = createService();
+
+    const result = await service.matrimonyLogin('test@example.com', 'password');
+
+    expect(result.user).toMatchObject({
+      id: 17,
+      account_type: 'matrimonial',
+      member_id: null,
+    });
+    expect(memberRepository.findOne).not.toHaveBeenCalled();
+    expect(jwtService.signAsync).toHaveBeenCalledWith(
+      expect.objectContaining({ member_id: null, account_type: 'matrimonial' }),
+    );
+  });
+
+  it('Matrimony login ignores a Membership account with the same email', async () => {
+    comparePassword.mockResolvedValue(true);
+    const { service, memberRepository } = createService();
+    memberRepository.findOne.mockResolvedValue({
+      id: 99,
+      member_id: 'AVMS0001',
+      email: 'test@example.com',
+      password: 'member-hash',
+    });
+
+    const result = await service.matrimonyLogin('test@example.com', 'password');
+
+    expect(result.user.matrimonial_id).toBe(17);
+    expect(comparePassword).toHaveBeenCalledWith('password', 'hashed-password');
+    expect(memberRepository.findOne).not.toHaveBeenCalled();
+  });
+
+  it('rejects an incorrect Matrimony password', async () => {
+    comparePassword.mockResolvedValue(false);
+    const { service } = createService();
+
+    await expect(
+      service.matrimonyLogin('test@example.com', 'wrong'),
+    ).rejects.toThrow(UnauthorizedException);
+  });
+
+  it('rejects an unknown Matrimony email', async () => {
+    const { service, matrimonialRepository } = createService();
+    matrimonialRepository.findOne.mockResolvedValue(null);
+
+    await expect(
+      service.matrimonyLogin('nobody@example.com', 'password'),
+    ).rejects.toThrow(UnauthorizedException);
+  });
+
+  it.each(['Rejected', 'Inactive'])(
+    'does not allow a %s profile to sign in',
+    async (status) => {
+      comparePassword.mockResolvedValue(true);
+      const { service, matrimonialRepository } = createService();
+      matrimonialRepository.findOne.mockResolvedValue({ ...profile, status });
+
+      await expect(
+        service.matrimonyLogin('test@example.com', 'password'),
+      ).rejects.toThrow(ForbiddenException);
+    },
+  );
+
+  it('password reset does not look up Membership records', async () => {
+    const { service, memberRepository, matrimonialRepository } = createService();
+    matrimonialRepository.findOne.mockResolvedValue(null);
+
+    await expect(
+      service.requestPasswordReset('member-only@example.com'),
+    ).rejects.toThrow(NotFoundException);
     expect(memberRepository.findOne).not.toHaveBeenCalled();
   });
 });

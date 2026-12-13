@@ -3,21 +3,21 @@ import {
   BadRequestException,
   NotFoundException,
   ForbiddenException,
+  ConflictException,
   Logger,
 } from '@nestjs/common';
 
 import { InjectRepository } from '@nestjs/typeorm';
 
-import { Repository } from 'typeorm';
+import { Raw, Repository } from 'typeorm';
 
 import * as bcrypt from 'bcrypt';
 
 import { MatrimonialUser } from './entities/matrimonial-user.entity';
 import { MatrimonialInterestRequest } from './entities/matrimonial-interest-request.entity';
 
-import { MembershipRegister } from '../membership-register/entities/membership-register.entity';
-
 import { EmailService } from '../email/email.service';
+import { StorageService } from '../storage/storage.service';
 import { ActivityLogsService } from '../activity-logs/activity-logs.service';
 import type { ActivityLogContext } from '../activity-logs/activity-log.types';
 
@@ -29,15 +29,23 @@ export class MatrimonialUsersService {
     @InjectRepository(MatrimonialUser)
     private readonly userRepository: Repository<MatrimonialUser>,
 
-    @InjectRepository(MembershipRegister)
-    private readonly memberRepository: Repository<MembershipRegister>,
-
     @InjectRepository(MatrimonialInterestRequest)
     private readonly interestRequestRepository: Repository<MatrimonialInterestRequest>,
 
     private readonly emailService: EmailService,
     private readonly activityLogsService: ActivityLogsService,
+    private readonly storageService: StorageService,
   ) {}
+
+  /**
+   * Uploads a profile photo to the storage bucket and returns its key
+   * (e.g. "matrimonial/<uuid>.jpg"). The frontend turns the key into a
+   * URL through GET /storage/image.
+   */
+  private async uploadPhoto(photo: Express.Multer.File): Promise<string> {
+    const { key } = await this.storageService.uploadImage(photo, 'matrimonial');
+    return key;
+  }
 
   private async findRequestProfileSummary(profileId: number) {
     const profile = await this.userRepository.findOne({
@@ -45,21 +53,21 @@ export class MatrimonialUsersService {
     });
     if (!profile) return null;
 
-    const member = profile.member_id
-      ? await this.memberRepository.findOne({
-          where: { member_id: profile.member_id },
-        })
-      : null;
-
     return {
       id: profile.id,
       member_id: profile.member_id,
-      name: member?.full_name || profile.full_name || null,
-      full_name: member?.full_name || profile.full_name || null,
-      photo: member?.photo || profile.photo || null,
+      name: profile.full_name || null,
+      full_name: profile.full_name || null,
+      surname: profile.surname || null,
+      photo: profile.photo || null,
     };
   }
 
+  /**
+   * Resolves the caller's Matrimony profile from a Matrimony login token.
+   * Membership IDs are not accepted: Matrimony access requires a Matrimony
+   * account.
+   */
   private async getAuthenticatedProfile(user?: {
     account_type?: string;
     matrimonial_id?: number;
@@ -70,12 +78,6 @@ export class MatrimonialUsersService {
     if (user?.account_type === 'matrimonial' && user.matrimonial_id) {
       profile = await this.userRepository.findOne({
         where: { id: user.matrimonial_id },
-      });
-    }
-
-    if (!profile && user?.member_id) {
-      profile = await this.userRepository.findOne({
-        where: { member_id: user.member_id },
       });
     }
 
@@ -291,12 +293,7 @@ export class MatrimonialUsersService {
       throw new NotFoundException('Matrimonial profile not found.');
     }
 
-    const member = profile.member_id
-      ? await this.memberRepository.findOne({
-          where: { member_id: profile.member_id },
-        })
-      : null;
-    const email = (member?.email || profile.email)?.trim();
+    const email = profile.email?.trim();
     if (!email) {
       throw new BadRequestException(
         'This member does not have an email address.',
@@ -309,7 +306,7 @@ export class MatrimonialUsersService {
     const emailSent = await this.emailService.sendMatrimonyRequestReminderEmail(
       {
         email,
-        name: member?.full_name || profile.full_name || 'Member',
+        name: profile.full_name || 'Member',
         requestsSent: counts?.requests_sent ?? 0,
         requestsSentAccepted: counts?.requests_sent_accepted ?? 0,
         requestsReceived: counts?.requests_received ?? 0,
@@ -354,33 +351,17 @@ export class MatrimonialUsersService {
       await this.interestRequestRepository.save(request);
 
       try {
-        const [requester, acceptedBy] = await Promise.all([
-          this.userRepository.findOne({
-            where: { id: request.sender_profile_id },
-          }),
-          recipient.member_id
-            ? this.memberRepository.findOne({
-                where: { member_id: recipient.member_id },
-              })
-            : Promise.resolve(null),
-        ]);
-        const requesterMember = requester?.member_id
-          ? await this.memberRepository.findOne({
-              where: { member_id: requester.member_id },
-            })
-          : null;
-        const requesterEmail = (
-          requesterMember?.email || requester?.email
-        )?.trim();
+        const requester = await this.userRepository.findOne({
+          where: { id: request.sender_profile_id },
+        });
+        const requesterEmail = requester?.email?.trim();
 
         if (requesterEmail && requester) {
           emailSent =
             await this.emailService.sendInterestRequestAcceptedEmail({
               email: requesterEmail,
-              name:
-                requesterMember?.full_name || requester.full_name || 'Member',
-              acceptedByName:
-                acceptedBy?.full_name || recipient.full_name || 'Another member',
+              name: requester.full_name || 'Member',
+              acceptedByName: recipient.full_name || 'Another member',
             });
         } else {
           this.logger.warn(
@@ -446,117 +427,28 @@ export class MatrimonialUsersService {
   }
 
   // =========================================================
-  // CHECK MEMBER
+  // EMAIL HELPERS
   // =========================================================
 
-  async checkMember(data: any) {
-    console.log('========== CHECK MEMBER BEFORE MATRIMONIAL ==========');
+  private static readonly EMAIL_PATTERN = /^[^\s@]+@[^\s@]+\.[^\s@]+$/;
 
-    // Normalize input: 7997587834, +917997587834,
-    // or 91-7997587834 will all become 7997587834.
-    const mobileInput =
-      data?.mobile !== undefined && data?.mobile !== null
-        ? String(data.mobile).trim()
-        : '';
-
-    const normalizedMobile = mobileInput.replace(/\D/g, '').slice(-10);
-
-    console.log('Entered mobile:', mobileInput);
-    console.log('Normalized mobile:', normalizedMobile);
-
-    if (!/^[6-9]\d{9}$/.test(normalizedMobile)) {
-      return {
-        success: false,
-        canRegister: false,
-        message: 'Please enter a valid 10-digit Mobile Number.',
-      };
-    }
-
-    // Search membership using the last 10 digits,
-    // regardless of country code or formatting in the database.
-    const member = await this.memberRepository
-      .createQueryBuilder('member')
-      .where(
-        "RIGHT(REGEXP_REPLACE(member.mobile, '[^0-9]', ''), 10) = :mobile",
-        { mobile: normalizedMobile },
-      )
-      .getOne();
-
-    if (!member) {
-      console.log('Membership not found for:', normalizedMobile);
-
-      return {
-        success: false,
-        canRegister: false,
-        message:
-          'Please register as a member first. Then you can register for Matrimonial.',
-      };
-    }
-
-    if (String(member.status).trim().toLowerCase() !== 'active') {
-      return {
-        success: false,
-        canRegister: false,
-        message:
-          'Your membership is awaiting admin approval. You can register for Matrimony after it is approved.',
-      };
-    }
-
-    console.log('Member found:', member.member_id);
-    console.log('Member mobile:', member.mobile);
-
-    // Check whether this member already has a matrimonial profile.
-    const existingMatrimonial = await this.userRepository.findOne({
+  /** Case-insensitive lookup of a Matrimony account by email. */
+  private findByEmail(email: string) {
+    return this.userRepository.findOne({
       where: {
-        member_id: member.member_id,
+        email: Raw((column) => `LOWER(TRIM(${column})) = :email`, {
+          email: email.trim().toLowerCase(),
+        }),
       },
     });
-
-    if (existingMatrimonial) {
-      return {
-        success: false,
-        canRegister: false,
-        alreadyRegistered: true,
-        message: 'This Member is already registered in Matrimonial.',
-        data: {
-          member_id: member.member_id,
-          matrimonial_id: existingMatrimonial.id,
-          full_name: member.full_name,
-          father_name: member.father_name || null,
-          mobile: member.mobile,
-          email: member.email,
-          gender: member.gender,
-          occupation: member.occupation,
-          date_of_birth: member.date_of_birth,
-          photo: member.photo,
-          status: existingMatrimonial.status,
-          approved_at: existingMatrimonial.approved_at,
-          expiry_date: existingMatrimonial.expiry_date,
-        },
-      };
-    }
-
-    return {
-      success: true,
-      canRegister: true,
-      alreadyRegistered: false,
-      message: 'Member verified. You can now complete the Matrimonial form.',
-      data: {
-        member_id: member.member_id,
-        full_name: member.full_name,
-        father_name: member.father_name || null,
-        mobile: member.mobile,
-        email: member.email,
-        gender: member.gender,
-        occupation: member.occupation,
-        date_of_birth: member.date_of_birth,
-        photo: member.photo,
-      },
-    };
   }
 
   // =========================================================
   // REGISTER MATRIMONIAL MEMBER
+  //
+  // Matrimony registration is independent of Membership: no
+  // Membership ID, Membership approval or Membership record is
+  // required, read or linked.
   // =========================================================
 
   async register(
@@ -577,110 +469,56 @@ export class MatrimonialUsersService {
       );
     }
 
-    // -------------------------------------------------------
-    // MEMBER ID
-    // -------------------------------------------------------
+    const requiredFields: Array<[string, string]> = [
+      ['full_name', 'Full Name'],
+      ['surname', 'Surname'],
+      ['mobile', 'Mobile Number'],
+      ['email', 'Email Address'],
+      ['gender', 'Gender'],
+      ['date_of_birth', 'Date of Birth'],
+      ['occupation', 'Occupation'],
+      ['gotram', 'Gotram'],
+      ['location', 'Location'],
+    ];
 
-    const memberId = data?.member_id ? String(data.member_id).trim() : '';
-    const member = memberId
-      ? await this.memberRepository.findOne({
-          where: { member_id: memberId },
-        })
-      : null;
-
-    if (memberId && !member) {
-      return {
-        success: false,
-        canRegister: false,
-        message:
-          'Membership record not found. Please verify your membership again.',
-      };
-    }
-
-    if (member && String(member.status).trim().toLowerCase() !== 'active') {
-      return {
-        success: false,
-        canRegister: false,
-        message:
-          'Your membership is awaiting admin approval. You can register for Matrimony after it is approved.',
-      };
-    }
-
-    if (member) {
-      console.log('Verified Membership:', member.member_id);
-      console.log('Member Name:', member.full_name);
-      console.log('Member Mobile:', member.mobile);
-      console.log('Member Email:', member.email);
-    } else {
-      const requiredFields: Array<[string, string]> = [
-        ['full_name', 'Full Name'],
-        ['surname', 'Surname'],
-        ['mobile', 'Mobile Number'],
-        ['email', 'Email Address'],
-        ['gender', 'Gender'],
-        ['date_of_birth', 'Date of Birth'],
-        ['occupation', 'Occupation'],
-        ['gotram', 'Gotram'],
-        ['location', 'Location'],
-      ];
-
-      for (const [field, label] of requiredFields) {
-        if (typeof data?.[field] !== 'string' || !data[field].trim()) {
-          throw new BadRequestException(`${label} is required.`);
-        }
-      }
-
-      if (!photo) {
-        throw new BadRequestException('Member Photo is required.');
+    for (const [field, label] of requiredFields) {
+      if (typeof data?.[field] !== 'string' || !data[field].trim()) {
+        throw new BadRequestException(`${label} is required.`);
       }
     }
 
+    const email = String(data.email).trim().toLowerCase();
+    if (!MatrimonialUsersService.EMAIL_PATTERN.test(email)) {
+      throw new BadRequestException('Please enter a valid Email Address.');
+    }
+
+    if (!photo) {
+      throw new BadRequestException('Member Photo is required.');
+    }
+
     // -------------------------------------------------------
-    // CHECK EXISTING MATRIMONIAL
+    // DUPLICATE CHECK (email must be unique; mobile is also a
+    // sign-in identifier, so it must not be shared either)
     // -------------------------------------------------------
 
-    const existingUser = member
-      ? await this.userRepository.findOne({
-          where: { member_id: member.member_id },
-        })
-      : await this.userRepository.findOne({
-          where: [
-            { email: String(data.email).trim().toLowerCase() },
-            { mobile: String(data.mobile).trim() },
-          ],
-        });
-
-    if (existingUser) {
+    if (await this.findByEmail(email)) {
       return {
         success: false,
-
         canRegister: false,
-
         alreadyRegistered: true,
+        message:
+          'An account with this email address already exists. Please log in or reset your password.',
+      };
+    }
 
-        message: 'This Member is already registered in Matrimonial.',
-
-        data: {
-          id: existingUser.id,
-
-          member_id: member?.member_id ?? null,
-
-          full_name: member?.full_name || existingUser.full_name,
-
-          mobile: member?.mobile || existingUser.mobile,
-
-          email: member?.email || existingUser.email,
-
-          gender: member?.gender || existingUser.gender,
-
-          occupation: member?.occupation || existingUser.occupation,
-
-          date_of_birth: member?.date_of_birth || existingUser.date_of_birth,
-
-          photo: member?.photo || existingUser.photo,
-
-          status: existingUser.status,
-        },
+    const mobile = String(data.mobile).trim();
+    if (await this.userRepository.findOne({ where: { mobile } })) {
+      return {
+        success: false,
+        canRegister: false,
+        alreadyRegistered: true,
+        message:
+          'This mobile number is already registered for Matrimony. Please log in with your email address.',
       };
     }
 
@@ -692,31 +530,22 @@ export class MatrimonialUsersService {
 
     // -------------------------------------------------------
     // MEMBER ID
+    //
+    // Matrimony accounts are not linked to Membership. The column is
+    // kept (nullable) only so that older linked profiles keep their data.
     // -------------------------------------------------------
 
-    user.member_id = member?.member_id ?? null;
+    user.member_id = null;
 
-    user.full_name =
-      typeof data?.full_name === 'string' && data.full_name.trim()
-        ? data.full_name.trim()
-        : member?.full_name || null;
-    user.surname =
-      typeof data?.surname === 'string' && data.surname.trim()
-        ? data.surname.trim()
-        : member?.surname || null;
-    user.mobile =
-      typeof data?.mobile === 'string' && data.mobile.trim()
-        ? data.mobile.trim()
-        : member?.mobile || null;
-    user.email =
-      typeof data?.email === 'string' && data.email.trim()
-        ? data.email.trim().toLowerCase()
-        : member?.email || null;
-    user.gender = data?.gender || member?.gender || null;
-    user.date_of_birth = data?.date_of_birth || member?.date_of_birth || null;
-    user.occupation = data?.occupation || member?.occupation || null;
-    user.gotram = data?.gotram || null;
-    user.location = data?.location || null;
+    user.full_name = String(data.full_name).trim();
+    user.surname = String(data.surname).trim();
+    user.mobile = mobile;
+    user.email = email;
+    user.gender = String(data.gender).trim();
+    user.date_of_birth = String(data.date_of_birth).trim();
+    user.occupation = String(data.occupation).trim();
+    user.gotram = String(data.gotram).trim();
+    user.location = String(data.location).trim();
 
     // -------------------------------------------------------
     // PROFILE CATEGORY
@@ -728,12 +557,8 @@ export class MatrimonialUsersService {
     // FAMILY DETAILS
     // -------------------------------------------------------
 
-    const fatherName =
+    user.father_name =
       typeof data?.father_name === 'string' ? data.father_name.trim() : '';
-    const memberFatherName =
-      typeof member?.father_name === 'string' ? member.father_name.trim() : '';
-
-    user.father_name = fatherName || memberFatherName;
 
     if (!user.father_name) {
       throw new BadRequestException("Father's Name is required.");
@@ -970,13 +795,8 @@ export class MatrimonialUsersService {
     // PHOTO
     // =======================================================
 
-    if (photo) {
-      user.photo = `/uploads/matrimonial/${photo.filename}`;
-      if (member) {
-        member.photo = user.photo;
-        await this.memberRepository.save(member);
-      }
-    }
+    // Stored only on the Matrimony record (never copied to Membership).
+    user.photo = await this.uploadPhoto(photo);
 
     // =======================================================
     // SAVE MATRIMONIAL USER
@@ -987,37 +807,20 @@ export class MatrimonialUsersService {
 
       console.log('Matrimonial record saved:', savedUser.id);
 
-      // -----------------------------------------------------
-      // GET UPDATED MEMBER
-      // -----------------------------------------------------
-
-      const savedMember = savedUser.member_id
-        ? await this.memberRepository.findOne({
-            where: { member_id: savedUser.member_id },
-          })
-        : null;
-
       await this.activityLogsService.record({
-        userId: activityContext?.userId ?? member?.id,
-        userName:
-          activityContext?.userName ??
-          savedMember?.full_name ??
-          savedUser.full_name ??
-          null,
+        userId: activityContext?.userId,
+        userName: activityContext?.userName ?? savedUser.full_name ?? null,
         action: 'registration',
         module: 'matrimony',
-        description: savedUser.member_id
-          ? `Matrimony registration submitted for member ${savedUser.member_id}.`
-          : `Standalone matrimony registration submitted for profile ${savedUser.id}.`,
+        description: `Matrimony registration submitted for profile ${savedUser.id}.`,
         ipAddress: activityContext?.ipAddress,
       });
 
-      const registrationEmail = (savedMember?.email || savedUser.email)?.trim();
+      const registrationEmail = savedUser.email?.trim();
       const emailSent = registrationEmail
         ? await this.emailService.sendMatrimonySubmissionEmail({
             email: registrationEmail,
-            name:
-              savedMember?.full_name || savedUser.full_name || 'Member',
+            name: savedUser.full_name || 'Member',
             memberId: savedUser.member_id,
             matrimonialId: savedUser.id,
           })
@@ -1047,24 +850,24 @@ export class MatrimonialUsersService {
 
           member_source_id: savedUser.member_id,
 
-          full_name: savedMember?.full_name || savedUser.full_name || null,
+          full_name: savedUser.full_name || null,
 
-          name: savedMember?.full_name || savedUser.full_name || null,
+          name: savedUser.full_name || null,
 
-          mobile: savedMember?.mobile || savedUser.mobile || null,
+          mobile: savedUser.mobile || null,
 
-          email: savedMember?.email || savedUser.email || null,
+          email: savedUser.email || null,
 
-          gender: savedMember?.gender || savedUser.gender || null,
+          gender: savedUser.gender || null,
 
-          occupation: savedMember?.occupation || savedUser.occupation || null,
+          occupation: savedUser.occupation || null,
 
           date_of_birth:
-            savedMember?.date_of_birth || savedUser.date_of_birth || null,
+            savedUser.date_of_birth || null,
 
-          photo: savedMember?.photo || savedUser.photo || null,
+          photo: savedUser.photo || null,
 
-          matrimonial_photo: photo?.filename || null,
+          matrimonial_photo: savedUser.photo || null,
 
           father_occupation: savedUser.father_occupation || null,
 
@@ -1078,6 +881,17 @@ export class MatrimonialUsersService {
         },
       };
     } catch (error) {
+      // A concurrent registration with the same email hit the unique index.
+      if ((error as { code?: string })?.code === 'ER_DUP_ENTRY') {
+        return {
+          success: false,
+          canRegister: false,
+          alreadyRegistered: true,
+          message:
+            'An account with this email address already exists. Please log in or reset your password.',
+        };
+      }
+
       console.error('========== MATRIMONIAL DATABASE ERROR ==========');
 
       console.error(error);
@@ -1137,19 +951,8 @@ export class MatrimonialUsersService {
       };
     }
 
-    // =======================================================
-    // FIND MEMBER
-    // =======================================================
-
-    const member = matrimonial.member_id
-      ? await this.memberRepository.findOne({
-          where: { member_id: matrimonial.member_id },
-        })
-      : null;
-
-    if (matrimonial.member_id && !member) {
-      throw new NotFoundException('Membership record not found');
-    }
+    // Approval is independent of Membership: no Membership record is
+    // required or consulted.
 
     // =======================================================
     // APPROVAL DATE
@@ -1186,7 +989,7 @@ export class MatrimonialUsersService {
       userName: activityContext?.userName,
       action: 'approval',
       module: 'matrimony',
-      description: `Matrimony profile approved for ${member?.full_name || approvedUser.full_name || `profile ${approvedUser.id}`}.`,
+      description: `Matrimony profile approved for ${approvedUser.full_name || `profile ${approvedUser.id}`}.`,
       ipAddress: activityContext?.ipAddress,
     });
 
@@ -1201,7 +1004,7 @@ export class MatrimonialUsersService {
     // =======================================================
 
     const registrationEmail = String(
-      member?.email || approvedUser.email || '',
+      approvedUser.email || '',
     ).trim();
 
     let emailSent = false;
@@ -1219,7 +1022,7 @@ export class MatrimonialUsersService {
         emailSent = await this.emailService.sendMatrimonyRegistrationEmail({
           email: registrationEmail,
 
-          name: member?.full_name || approvedUser.full_name || 'Member',
+          name: approvedUser.full_name || 'Member',
 
           memberId: approvedUser.member_id,
 
@@ -1262,9 +1065,9 @@ export class MatrimonialUsersService {
 
         member_id: approvedUser.member_id,
 
-        full_name: member?.full_name || approvedUser.full_name || null,
+        full_name: approvedUser.full_name || null,
 
-        email: member?.email || approvedUser.email || null,
+        email: approvedUser.email || null,
 
         status: approvedUser.status,
 
@@ -1278,7 +1081,57 @@ export class MatrimonialUsersService {
   }
 
   // =========================================================
+  // ACCESS HELPERS
+  // =========================================================
+
+  private static readonly ADMIN_ROLES = [
+    'admin',
+    'super_admin',
+    'state_admin',
+    'district_admin',
+    'mandal_admin',
+    'sangam_admin',
+  ];
+
+  private isAdmin(user?: { role?: string }) {
+    return MatrimonialUsersService.ADMIN_ROLES.includes(
+      String(user?.role || '').toLowerCase(),
+    );
+  }
+
+  private normalizeGender(gender?: string | null): 'male' | 'female' | undefined {
+    const normalizedGender = gender?.trim().toLowerCase();
+    if (normalizedGender === 'male' || normalizedGender === 'm') return 'male';
+    if (normalizedGender === 'female' || normalizedGender === 'f') {
+      return 'female';
+    }
+    return undefined;
+  }
+
+  /** Removes credentials and private contact details from a profile. */
+  private toPublicProfile(matrimonial: MatrimonialUser) {
+    const {
+      email: _email,
+      mobile: _mobile,
+      password: _password,
+      preference_phone: _preferencePhone,
+      ...safeMatrimonial
+    } = matrimonial;
+
+    return {
+      ...safeMatrimonial,
+      name: matrimonial.full_name || null,
+    };
+  }
+
+  // =========================================================
   // FIND ALL
+  //
+  // Admin: every Matrimony registration with all fields (except the
+  // password hash), including contact details.
+  //
+  // Matrimony user: approved profiles of the opposite gender, without
+  // contact details. Access requires a Matrimony login.
   // =========================================================
 
   async findAll(user?: {
@@ -1288,145 +1141,54 @@ export class MatrimonialUsersService {
     member_id?: string;
     role?: string;
   }) {
-    const isAdmin = [
-      'admin',
-      'super_admin',
-      'state_admin',
-      'district_admin',
-      'mandal_admin',
-      'sangam_admin',
-    ].includes(String(user?.role || '').toLowerCase());
-
-    const normalizeGender = (
-      gender?: string | null,
-    ): 'male' | 'female' | undefined => {
-      const normalizedGender = gender?.trim().toLowerCase();
-      return normalizedGender === 'male' || normalizedGender === 'female'
-        ? normalizedGender
-        : undefined;
-    };
-
-    let ownGender = normalizeGender(user?.gender);
-
-    // Member logins do not include gender in their JWT; resolve it by member ID.
-    if (!ownGender && user?.member_id) {
-      const ownMember = await this.memberRepository.findOne({
-        where: { member_id: user.member_id },
+    if (this.isAdmin(user)) {
+      const matrimonialUsers = await this.userRepository.find({
+        order: { created_at: 'DESC' },
       });
 
-      ownGender = normalizeGender(ownMember?.gender);
-    }
-
-    // Older matrimonial tokens may not include a member ID.
-    if (
-      !ownGender &&
-      user?.account_type === 'matrimonial' &&
-      user.matrimonial_id
-    ) {
-      const ownProfile = await this.userRepository.findOne({
-        where: { id: user.matrimonial_id },
+      return matrimonialUsers.map((matrimonial) => {
+        const { password: _password, ...adminProfile } = matrimonial;
+        return {
+          ...adminProfile,
+          name: matrimonial.full_name || null,
+          registered_at: matrimonial.created_at,
+        };
       });
-
-      if (ownProfile) {
-        const ownMember = ownProfile.member_id
-          ? await this.memberRepository.findOne({
-              where: { member_id: ownProfile.member_id },
-            })
-          : null;
-
-        ownGender =
-          normalizeGender(ownProfile.gender) ||
-          normalizeGender(ownMember?.gender);
-      }
     }
 
-    if (!ownGender && !isAdmin) {
+    const ownProfile = await this.getAuthenticatedProfile(user);
+    const ownGender =
+      this.normalizeGender(ownProfile.gender) ||
+      this.normalizeGender(user?.gender);
+
+    if (!ownGender) {
       throw new ForbiddenException(
-        'Unable to determine your gender. Please sign in with a valid member account.',
+        'Unable to determine your gender. Please update your matrimonial profile.',
       );
     }
 
-    const oppositeGender =
-      ownGender === 'male'
-        ? 'female'
-        : ownGender === 'female'
-          ? 'male'
-          : undefined;
+    const oppositeGender = ownGender === 'male' ? 'female' : 'male';
 
     const matrimonialUsers = await this.userRepository.find({
-      order: {
-        created_at: 'DESC',
-      },
+      order: { created_at: 'DESC' },
     });
 
-    const result = await Promise.all(
-      matrimonialUsers.map(async (matrimonial) => {
-        const member = matrimonial.member_id
-          ? await this.memberRepository.findOne({
-              where: { member_id: matrimonial.member_id },
-            })
-          : null;
-
-        const gender = normalizeGender(matrimonial.gender || member?.gender);
-
-        if (
-          oppositeGender &&
-          gender !== oppositeGender &&
-          !isAdmin
-        ) {
-          return null;
-        }
-
-        const {
-          email: _email,
-          mobile: _mobile,
-          password: _password,
-          preference_phone: _preferencePhone,
-          ...safeMatrimonial
-        } = matrimonial;
-
-        return {
-          ...safeMatrimonial,
-
-          // ------------------------------------------------
-          // MEMBER INFORMATION
-          // ------------------------------------------------
-
-          full_name: matrimonial.full_name || member?.full_name || null,
-
-          name: matrimonial.full_name || member?.full_name || null,
-
-          gender: matrimonial.gender || member?.gender || null,
-
-          occupation: matrimonial.occupation || member?.occupation || null,
-
-          date_of_birth:
-            matrimonial.date_of_birth || member?.date_of_birth || null,
-
-          photo: matrimonial.photo || member?.photo || null,
-
-          // ------------------------------------------------
-          // LOCATION
-          // ------------------------------------------------
-
-          district: member?.district || null,
-
-          mandal: member?.mandal || null,
-
-          sangham: member?.sangham || null,
-
-          ...(isAdmin
-            ? { mobile: matrimonial.mobile || member?.mobile || null }
-            : {}),
-        };
-      }),
-    );
-
-    return result.filter((profile) => profile !== null);
+    return matrimonialUsers
+      .filter(
+        (matrimonial) =>
+          matrimonial.id !== ownProfile.id &&
+          String(matrimonial.status || '').trim().toLowerCase() ===
+            'approved' &&
+          this.normalizeGender(matrimonial.gender) === oppositeGender,
+      )
+      .map((matrimonial) => this.toPublicProfile(matrimonial));
   }
 
   // =========================================================
   // FIND ONE
+  //
+  // Full details (with contact details) are visible to the profile
+  // owner, to admins and to profiles with an accepted interest request.
   // =========================================================
 
   async findOne(
@@ -1439,63 +1201,33 @@ export class MatrimonialUsersService {
     },
   ) {
     const profileId = Number(id);
-    const where =
-      Number.isSafeInteger(profileId) && profileId > 0
-        ? { id: profileId }
-        : { member_id: String(id) };
+    if (!Number.isSafeInteger(profileId) || profileId <= 0) {
+      throw new NotFoundException('Matrimonial profile not found.');
+    }
 
     const matrimonial = await this.userRepository.findOne({
-      where,
+      where: { id: profileId },
     });
 
     if (!matrimonial) {
-      return null;
+      throw new NotFoundException('Matrimonial profile not found.');
     }
 
-    const member = matrimonial.member_id
-      ? await this.memberRepository.findOne({
-          where: { member_id: matrimonial.member_id },
-        })
-      : null;
-
-    const {
-      email: _email,
-      mobile: _mobile,
-      password: _password,
-      preference_phone: _preferencePhone,
-      ...safeMatrimonial
-    } = matrimonial;
+    const isAdmin = this.isAdmin(user);
 
     const authenticatedProfileId = Number(user?.matrimonial_id);
-    let viewerProfileId =
+    const viewerProfileId =
       user?.account_type === 'matrimonial' &&
       Number.isSafeInteger(authenticatedProfileId) &&
       authenticatedProfileId > 0
         ? authenticatedProfileId
         : undefined;
 
-    if (!viewerProfileId && user?.member_id) {
-      const viewerProfile = await this.userRepository.findOne({
-        where: { member_id: user.member_id },
-      });
-      viewerProfileId = viewerProfile?.id;
-    }
-
-    const isProfileOwner =
-      (user?.account_type === 'matrimonial' &&
-        Number(user.matrimonial_id) === matrimonial.id) ||
-      (!!user?.member_id && user.member_id === matrimonial.member_id);
-
-    const isAdmin = [
-      'super_admin',
-      'state_admin',
-      'district_admin',
-      'mandal_admin',
-      'sangam_admin',
-    ].includes(String(user?.role || '').toLowerCase());
+    const isProfileOwner = viewerProfileId === matrimonial.id;
 
     const hasAcceptedRequest =
       !!viewerProfileId &&
+      !isProfileOwner &&
       !!(await this.interestRequestRepository.findOne({
         where: [
           {
@@ -1518,43 +1250,14 @@ export class MatrimonialUsersService {
     }
 
     return {
-      ...safeMatrimonial,
-
-      // -------------------------------------------------------
-      // MEMBER INFORMATION
-      // -------------------------------------------------------
-
-      full_name: matrimonial.full_name || member?.full_name || null,
-
-      name: matrimonial.full_name || member?.full_name || null,
-
-      gender: matrimonial.gender || member?.gender || null,
-
-      occupation: matrimonial.occupation || member?.occupation || null,
-
-      date_of_birth:
-        matrimonial.date_of_birth || member?.date_of_birth || null,
-
-      photo: matrimonial.photo || member?.photo || null,
-
-      // -------------------------------------------------------
-      // LOCATION
-      // -------------------------------------------------------
-
-      district: member?.district || null,
-
-      mandal: member?.mandal || null,
-
-      sangham: member?.sangham || null,
-
-      ...(isProfileOwner || hasAcceptedRequest || isAdmin
-        ? {
-            email: matrimonial.email || member?.email || null,
-            mobile: matrimonial.mobile || member?.mobile || null,
-          }
-        : {}),
+      ...this.toPublicProfile(matrimonial),
+      email: matrimonial.email || null,
+      mobile: matrimonial.mobile || null,
       ...(isAdmin
-        ? { preference_phone: matrimonial.preference_phone || null }
+        ? {
+            preference_phone: matrimonial.preference_phone || null,
+            registered_at: matrimonial.created_at,
+          }
         : {}),
     };
   }
@@ -1618,20 +1321,6 @@ export class MatrimonialUsersService {
       throw new NotFoundException('Matrimonial member not found');
     }
 
-    // =======================================================
-    // FIND MEMBER
-    // =======================================================
-
-    const member = matrimonial.member_id
-      ? await this.memberRepository.findOne({
-          where: { member_id: matrimonial.member_id },
-        })
-      : null;
-
-    if (matrimonial.member_id && !member) {
-      throw new NotFoundException('Membership record not found');
-    }
-
     if (data?.full_name !== undefined) {
       matrimonial.full_name = String(data.full_name).trim() || null;
     }
@@ -1642,7 +1331,20 @@ export class MatrimonialUsersService {
       matrimonial.mobile = String(data.mobile).trim() || null;
     }
     if (data?.email !== undefined) {
-      matrimonial.email = String(data.email).trim().toLowerCase() || null;
+      const email = String(data.email).trim().toLowerCase();
+      if (!email) {
+        throw new BadRequestException('Email Address is required.');
+      }
+      if (!MatrimonialUsersService.EMAIL_PATTERN.test(email)) {
+        throw new BadRequestException('Please enter a valid Email Address.');
+      }
+      const existing = await this.findByEmail(email);
+      if (existing && existing.id !== matrimonial.id) {
+        throw new ConflictException(
+          'Another matrimonial account already uses this email address.',
+        );
+      }
+      matrimonial.email = email;
     }
     if (data?.gender !== undefined) {
       matrimonial.gender = String(data.gender).trim() || null;
@@ -1984,11 +1686,7 @@ export class MatrimonialUsersService {
     // =======================================================
 
     if (photo) {
-      matrimonial.photo = `/uploads/matrimonial/${photo.filename}`;
-      if (member) {
-        member.photo = matrimonial.photo;
-        await this.memberRepository.save(member);
-      }
+      matrimonial.photo = await this.uploadPhoto(photo);
     }
 
     // =======================================================
@@ -2001,28 +1699,14 @@ export class MatrimonialUsersService {
 
       console.log('Matrimonial member updated:', updatedUser.id);
 
-      // -----------------------------------------------------
-      // GET UPDATED MEMBER
-      // -----------------------------------------------------
-
-      const updatedMember = updatedUser.member_id
-        ? await this.memberRepository.findOne({
-            where: { member_id: updatedUser.member_id },
-          })
-        : null;
-
       await this.activityLogsService.record({
         userId: activityContext?.userId,
         userName: activityContext?.userName,
         action: 'update',
         module: 'matrimony',
-        description: `Matrimony profile updated for ${updatedMember?.full_name || updatedUser.full_name || `profile ${updatedUser.id}`}.`,
+        description: `Matrimony profile updated for ${updatedUser.full_name || `profile ${updatedUser.id}`}.`,
         ipAddress: activityContext?.ipAddress,
       });
-
-      // =====================================================
-      // RETURN UPDATED DATA
-      // =====================================================
 
       return {
         success: true,
@@ -2031,37 +1715,7 @@ export class MatrimonialUsersService {
 
         data: {
           ...safeUpdatedUser,
-
-          // -------------------------------------------------
-          // MEMBER DETAILS
-          // -------------------------------------------------
-
-          full_name: updatedUser.full_name || updatedMember?.full_name || null,
-
-          name: updatedUser.full_name || updatedMember?.full_name || null,
-
-          mobile: updatedUser.mobile || updatedMember?.mobile || null,
-
-          email: updatedUser.email || updatedMember?.email || null,
-
-          gender: updatedUser.gender || updatedMember?.gender || null,
-
-          occupation: updatedUser.occupation || updatedMember?.occupation || null,
-
-          date_of_birth:
-            updatedUser.date_of_birth || updatedMember?.date_of_birth || null,
-
-          photo: updatedUser.photo || updatedMember?.photo || null,
-
-          // -------------------------------------------------
-          // LOCATION
-          // -------------------------------------------------
-
-          district: updatedMember?.district || null,
-
-          mandal: updatedMember?.mandal || null,
-
-          sangham: updatedMember?.sangham || null,
+          name: updatedUser.full_name || null,
         },
       };
     } catch (error) {
@@ -2073,6 +1727,71 @@ export class MatrimonialUsersService {
 
       throw error;
     }
+  }
+
+  // =========================================================
+  // ADMIN: SET ACCOUNT / VISIBILITY STATUS
+  //
+  // Approved  -> visible in search and can log in (uses approve()
+  //              so the approval date, expiry and email are set)
+  // Pending   -> waiting for review, hidden, cannot log in
+  // Rejected  -> hidden, cannot log in
+  // Inactive  -> hidden, cannot log in (account disabled)
+  // =========================================================
+
+  static readonly STATUSES = ['Pending', 'Approved', 'Rejected', 'Inactive'];
+
+  async setStatus(
+    id: number,
+    status: string,
+    activityContext?: ActivityLogContext,
+  ) {
+    const normalizedStatus = MatrimonialUsersService.STATUSES.find(
+      (value) => value.toLowerCase() === String(status || '').trim().toLowerCase(),
+    );
+
+    if (!normalizedStatus) {
+      throw new BadRequestException(
+        `Status must be one of: ${MatrimonialUsersService.STATUSES.join(', ')}.`,
+      );
+    }
+
+    if (normalizedStatus === 'Approved') {
+      return this.approve(id, activityContext);
+    }
+
+    const matrimonial = await this.userRepository.findOne({ where: { id } });
+    if (!matrimonial) {
+      throw new NotFoundException('Matrimonial member not found');
+    }
+
+    matrimonial.status = normalizedStatus;
+    if (normalizedStatus === 'Pending' || normalizedStatus === 'Rejected') {
+      matrimonial.approved_at = null;
+      matrimonial.expiry_date = null;
+    }
+
+    const saved = await this.userRepository.save(matrimonial);
+
+    await this.activityLogsService.record({
+      userId: activityContext?.userId,
+      userName: activityContext?.userName,
+      action: 'update',
+      module: 'matrimony',
+      description: `Matrimony profile status set to ${normalizedStatus} for ${saved.full_name || `profile ${saved.id}`}.`,
+      ipAddress: activityContext?.ipAddress,
+    });
+
+    return {
+      success: true,
+      message: `Matrimonial profile status changed to ${normalizedStatus}.`,
+      data: {
+        id: saved.id,
+        status: saved.status,
+        approved_at: saved.approved_at,
+        expiry_date: saved.expiry_date,
+      },
+    };
   }
 
   // =========================================================
@@ -2097,7 +1816,7 @@ export class MatrimonialUsersService {
       userName: activityContext?.userName,
       action: 'delete',
       module: 'matrimony',
-      description: `Matrimony profile deleted for member ${member.member_id}.`,
+      description: `Matrimony profile deleted for ${member.full_name || `profile ${member.id}`}.`,
       ipAddress: activityContext?.ipAddress,
     });
 

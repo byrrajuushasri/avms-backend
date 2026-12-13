@@ -7,7 +7,7 @@ import {
 } from '@nestjs/common';
 
 import { InjectRepository } from '@nestjs/typeorm';
-import { IsNull, Repository } from 'typeorm';
+import { IsNull, Raw, Repository } from 'typeorm';
 import { createHash, randomBytes } from 'crypto';
 
 import { JwtService } from '@nestjs/jwt';
@@ -36,6 +36,115 @@ export class AuthService {
     private readonly activityLogsService: ActivityLogsService,
   ) {}
 
+  // =========================================================
+  // MATRIMONY ACCOUNT LOOKUPS (matrimonial table only)
+  // =========================================================
+
+  /** Case-insensitive email match on the Matrimony table. */
+  private findMatrimonialByEmail(email: string) {
+    return this.matrimonialRepository.findOne({
+      where: {
+        email: Raw((column) => `LOWER(TRIM(${column})) = :email`, {
+          email: email.trim().toLowerCase(),
+        }),
+      },
+    });
+  }
+
+  /**
+   * Matrimony accounts sign in with their email. Older profiles were also
+   * allowed to use their mobile number, so that is still accepted.
+   */
+  private async findMatrimonialByLogin(login: string) {
+    const normalizedLogin = login.trim();
+    if (normalizedLogin.includes('@')) {
+      return this.findMatrimonialByEmail(normalizedLogin);
+    }
+    return this.matrimonialRepository.findOne({
+      where: { mobile: normalizedLogin },
+    });
+  }
+
+  private toSafeMatrimonialUser(profile: MatrimonialUser) {
+    const { password: _password, ...safeProfile } = profile;
+
+    return {
+      id: profile.id,
+      member_id: null,
+      full_name: profile.full_name,
+      email: profile.email,
+      mobile: profile.mobile,
+      role: 'user',
+      account_type: 'matrimonial',
+      matrimonial_id: profile.id,
+      gender: profile.gender,
+      matrimonial_status: profile.status,
+      photo: profile.photo,
+      matrimonial_profile: safeProfile,
+    };
+  }
+
+  // =========================================================
+  // MATRIMONY LOGIN
+  // POST /auth/matrimony/login
+  //
+  // Authenticates against the Matrimony table only. Membership
+  // credentials and Membership IDs are never used here.
+  // =========================================================
+
+  async matrimonyLogin(login: string, password: string) {
+    if (!login?.trim() || !password) {
+      throw new BadRequestException('Email and password are required');
+    }
+
+    const profile = await this.findMatrimonialByLogin(login);
+
+    if (!profile?.password) {
+      throw new UnauthorizedException('Invalid email or password');
+    }
+
+    const passwordValid = await bcrypt.compare(password, profile.password);
+    if (!passwordValid) {
+      throw new UnauthorizedException('Invalid email or password');
+    }
+
+    const status = String(profile.status || 'Pending').trim().toLowerCase();
+    if (status === 'rejected') {
+      throw new ForbiddenException(
+        'Your matrimonial profile was not approved. Please contact the administrator.',
+      );
+    }
+    if (status === 'inactive') {
+      throw new ForbiddenException(
+        'Your matrimonial account is inactive. Please contact the administrator.',
+      );
+    }
+    if (status !== 'approved') {
+      throw new ForbiddenException(
+        'Your matrimonial profile is awaiting administrator approval. We will email you when it is approved.',
+      );
+    }
+
+    const access_token = await this.jwtService.signAsync({
+      sub: profile.id,
+      id: profile.id,
+      member_id: null,
+      email: profile.email,
+      role: 'user',
+      account_type: 'matrimonial',
+      matrimonial_id: profile.id,
+      gender: profile.gender,
+    });
+
+    return {
+      message: 'Login successful',
+      access_token,
+      token_type: 'Bearer',
+      expires_in: '1d',
+      user: this.toSafeMatrimonialUser(profile),
+    };
+  }
+
   async requestPasswordReset(email: string) {
     const normalizedEmail = email?.trim().toLowerCase();
     if (!normalizedEmail) {
@@ -47,24 +156,10 @@ export class AuthService {
         'If an account exists for this email, password reset instructions will be sent.',
     };
 
-    // Matrimony accounts do not need a membership registration.
-    // Look up the matrimonial profile by its own email first, then fall back
-    // to a profile linked through a membership record with this email.
-    let matrimonialProfile = await this.matrimonialRepository.findOne({
-      where: { email: normalizedEmail },
-    });
-    let member: MembershipRegister | null = null;
-
-    if (!matrimonialProfile) {
-      member = await this.memberRepository.findOne({
-        where: { email: normalizedEmail },
-      });
-      if (member) {
-        matrimonialProfile = await this.matrimonialRepository.findOne({
-          where: { member_id: member.member_id },
-        });
-      }
-    }
+    // Password reset is for Matrimony accounts only and uses the email stored
+    // on the Matrimony record. Membership records are never consulted.
+    const matrimonialProfile =
+      await this.findMatrimonialByEmail(normalizedEmail);
 
     if (!matrimonialProfile) {
       throw new NotFoundException(
@@ -102,7 +197,7 @@ export class AuthService {
 
     const emailSent = await this.emailService.sendPasswordResetEmail({
       email: matrimonialProfile.email || normalizedEmail,
-      name: matrimonialProfile.full_name || member?.full_name || 'Member',
+      name: matrimonialProfile.full_name || 'Member',
       resetUrl: resetUrl.toString(),
     });
 
@@ -195,7 +290,7 @@ export class AuthService {
 
     const normalizedLogin = login.trim();
 
-    // Login can be done using email OR mobile.
+    // Membership / admin login. Login can be done using email OR mobile.
     const member = await this.memberRepository.findOne({
       where: [
         { email: normalizedLogin.toLowerCase() },
@@ -204,162 +299,14 @@ export class AuthService {
     });
 
     if (!member) {
-      const matrimonialProfile = await this.matrimonialRepository.findOne({
-        where: [
-          { email: normalizedLogin.toLowerCase() },
-          { mobile: normalizedLogin },
-        ],
-      });
-
-      if (!matrimonialProfile?.password) {
-        throw new UnauthorizedException('Invalid email/mobile or password');
-      }
-
-      const passwordValid = await bcrypt.compare(
-        password,
-        matrimonialProfile.password,
-      );
-      if (!passwordValid) {
-        throw new UnauthorizedException('Invalid email/mobile or password');
-      }
-
-      if (
-        String(matrimonialProfile.status).trim().toLowerCase() !== 'approved'
-      ) {
-        throw new ForbiddenException(
-          'Your matrimonial profile is awaiting administrator approval. We will email you when it is approved.',
-        );
-      }
-
-      const access_token = await this.jwtService.signAsync({
-        sub: matrimonialProfile.id,
-        id: matrimonialProfile.id,
-        member_id: null,
-        email: matrimonialProfile.email,
-        role: 'user',
-        account_type: 'matrimonial',
-        matrimonial_id: matrimonialProfile.id,
-        gender: matrimonialProfile.gender,
-      });
-      const { password: _password, ...safeProfile } = matrimonialProfile;
-
-      return {
-        message: 'Login successful',
-        access_token,
-        token_type: 'Bearer',
-        expires_in: '1d',
-        user: {
-          id: matrimonialProfile.id,
-          member_id: null,
-          full_name: matrimonialProfile.full_name,
-          email: matrimonialProfile.email,
-          mobile: matrimonialProfile.mobile,
-          role: 'user',
-          account_type: 'matrimonial',
-          matrimonial_id: matrimonialProfile.id,
-          gender: matrimonialProfile.gender,
-          matrimonial_status: matrimonialProfile.status,
-          photo: matrimonialProfile.photo,
-          matrimonial_profile: safeProfile,
-        },
-      };
-    }
-
-    // A matrimony profile may be linked to the membership, or it may have been
-    // registered directly with the same email/mobile (no membership link).
-    const matrimonialProfile =
-      (await this.matrimonialRepository.findOne({
-        where: { member_id: member.member_id },
-      })) ||
-      (await this.matrimonialRepository.findOne({
-        where: [
-          { email: normalizedLogin.toLowerCase() },
-          { mobile: normalizedLogin },
-        ],
-      }));
-
-    if (matrimonialProfile?.password) {
-      const matrimonialPasswordValid = await bcrypt.compare(
-        password,
-        matrimonialProfile.password,
-      );
-
-      if (matrimonialPasswordValid) {
-        if (
-          String(matrimonialProfile.status).trim().toLowerCase() !== 'approved'
-        ) {
-          throw new ForbiddenException(
-            'Your matrimonial profile is awaiting administrator approval. We will email you when it is approved.',
-          );
-        }
-
-        const access_token = await this.jwtService.signAsync({
-          sub: member.id,
-          id: member.id,
-          member_id: member.member_id,
-          email: member.email,
-          role: 'user',
-          account_type: 'matrimonial',
-          matrimonial_id: matrimonialProfile.id,
-          gender: member.gender,
-          district: member.district,
-          mandal: member.mandal,
-          sangham: member.sangham,
-        });
-
-        if (
-          [
-            'admin',
-            'super_admin',
-            'state_admin',
-            'district_admin',
-            'mandal_admin',
-            'sangam_admin',
-          ].includes(member.role)
-        ) {
-          await this.activityLogsService.record({
-            userId: member.id,
-            userName: member.full_name,
-            action: 'login',
-            module: 'auth',
-            description: 'Admin logged in successfully.',
-            ipAddress,
-          });
-        }
-
-        const { password: _password, ...safeProfile } = matrimonialProfile;
-
-        return {
-          message: 'Login successful',
-          access_token,
-          token_type: 'Bearer',
-          expires_in: '1d',
-          user: {
-            id: member.id,
-            member_id: member.member_id,
-            full_name: member.full_name,
-            email: member.email,
-            mobile: member.mobile,
-            role: 'user',
-            account_type: 'matrimonial',
-            matrimonial_id: matrimonialProfile.id,
-            gender: member.gender,
-            matrimonial_status: matrimonialProfile.status,
-            district: member.district,
-            mandal: member.mandal,
-            sangham: member.sangham,
-            photo: member.photo,
-            matrimonial_profile: safeProfile,
-          },
-        };
-      }
+      // Backward compatibility for older website builds that still post
+      // Matrimony credentials here. This authenticates against the Matrimony
+      // table only; it never uses Membership data.
+      return this.matrimonyLogin(normalizedLogin, password);
     }
 
     // Member does not have password yet
     if (!member.password) {
-      if (matrimonialProfile?.password) {
-        throw new UnauthorizedException('Invalid email/mobile or password');
-      }
       throw new UnauthorizedException(
         'Password has not been created for this account. Please contact administrator.',
       );
@@ -603,30 +550,9 @@ export class AuthService {
         throw new UnauthorizedException('Matrimonial profile not found');
       }
 
-      const member = matrimonialProfile.member_id
-        ? await this.memberRepository.findOne({
-            where: { member_id: matrimonialProfile.member_id },
-          })
-        : null;
-      const { password: _password, ...safeMatrimonialProfile } =
-        matrimonialProfile;
-
-      return {
-        id: member?.id ?? matrimonialProfile.id,
-        member_id: matrimonialProfile.member_id,
-        full_name: member?.full_name || matrimonialProfile.full_name,
-        email: member?.email || matrimonialProfile.email,
-        mobile: member?.mobile || matrimonialProfile.mobile,
-        gender: member?.gender || matrimonialProfile.gender,
-        role: member?.role || 'user',
-        district: member?.district || null,
-        mandal: member?.mandal || null,
-        sangham: member?.sangham || null,
-        photo: member?.photo || matrimonialProfile.photo,
-        account_type: 'matrimonial',
-        matrimonial_id: matrimonialProfile.id,
-        matrimonial_profile: safeMatrimonialProfile,
-      };
+      // Matrimony accounts are independent of Membership: only the
+      // Matrimony record is returned.
+      return this.toSafeMatrimonialUser(matrimonialProfile);
     }
 
     const member = await this.memberRepository.findOne({

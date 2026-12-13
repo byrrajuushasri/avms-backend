@@ -1,4 +1,5 @@
 import {
+  BadRequestException,
   Body,
   Controller,
   Delete,
@@ -15,8 +16,6 @@ import {
 import type { Request } from 'express';
 
 import { FileInterceptor } from '@nestjs/platform-express';
-import { diskStorage } from 'multer';
-import { extname } from 'path';
 
 import { MatrimonialUsersService } from './matrimonial-users.service';
 import { JwtAuthGuard } from '../auth/jwt-auth.guard';
@@ -25,6 +24,32 @@ import { MatrimonialProfileOwnerGuard } from './matrimonial-profile-owner.guard'
 import { getActivityLogContext } from '../activity-logs/activity-log-context';
 import { Roles } from '../auth/roles.decorator';
 import { RolesGuard } from '../auth/roles.guard';
+import { UpdateMatrimonialStatusDto } from './dto/update-matrimonial-status.dto';
+
+// Photos are kept in memory and uploaded to the storage bucket (same as
+// Membership). The server disk is not used: on Railway it is wiped on
+// every deploy/restart, which made Matrimony photos disappear.
+const photoUploadOptions = {
+  limits: { fileSize: 5 * 1024 * 1024 },
+  fileFilter: (
+    req: Express.Request,
+    file: Express.Multer.File,
+    callback: (error: Error | null, acceptFile: boolean) => void,
+  ) => {
+    const allowed = ['image/jpeg', 'image/jpg', 'image/png', 'image/webp'];
+    if (allowed.includes(file.mimetype)) {
+      callback(null, true);
+    } else {
+      callback(
+        new BadRequestException('Only JPG, JPEG, PNG or WEBP images are allowed'),
+        false,
+      );
+    }
+  },
+};
+
+/** Roles that can manage Matrimony profiles (matches the admin sidebar). */
+const MATRIMONY_ADMIN_ROLES = ['super_admin', 'sangam_admin'];
 
 @Controller('matrimonial-users')
 export class MatrimonialUsersController {
@@ -39,31 +64,7 @@ export class MatrimonialUsersController {
   @Post('register')
   @UseGuards(OptionalJwtAuthGuard)
   @UseInterceptors(
-    FileInterceptor('photo', {
-      storage: diskStorage({
-        destination: './uploads/matrimonial',
-
-        filename: (req, file, callback) => {
-          const uniqueName =
-            `${Date.now()}-${Math.round(Math.random() * 1e9)}` +
-            extname(file.originalname);
-
-          callback(null, uniqueName);
-        },
-      }),
-
-      fileFilter: (req, file, callback) => {
-        if (!file.mimetype.startsWith('image/')) {
-          return callback(new Error('Only image files are allowed'), false);
-        }
-
-        callback(null, true);
-      },
-
-      limits: {
-        fileSize: 5 * 1024 * 1024,
-      },
-    }),
+    FileInterceptor('photo', photoUploadOptions),
   )
   async register(
     @Req() req: Request,
@@ -82,21 +83,6 @@ export class MatrimonialUsersController {
       photo,
       getActivityLogContext(req),
     );
-  }
-
-  // =========================================================
-  // CHECK MEMBER
-  // =========================================================
-
-  @Post('check-member')
-  async checkMember(
-    @Body()
-    data: {
-      mobile?: string;
-      email?: string;
-    },
-  ) {
-    return this.matrimonialUsersService.checkMember(data);
   }
 
   // =========================================================
@@ -158,14 +144,14 @@ export class MatrimonialUsersController {
 
   @Get('admin/request-counts')
   @UseGuards(JwtAuthGuard, RolesGuard)
-  @Roles('super_admin', 'sangam_admin')
+  @Roles(...MATRIMONY_ADMIN_ROLES)
   getAdminRequestCounts() {
     return this.matrimonialUsersService.getAdminRequestCounts();
   }
 
   @Post(':id/send-reminder')
   @UseGuards(JwtAuthGuard, RolesGuard)
-  @Roles('super_admin', 'sangam_admin')
+  @Roles(...MATRIMONY_ADMIN_ROLES)
   sendRequestReminder(@Param('id', ParseIntPipe) id: number) {
     return this.matrimonialUsersService.sendRequestReminder(id);
   }
@@ -201,7 +187,7 @@ export class MatrimonialUsersController {
   // GET SINGLE MATRIMONIAL USER
   // =========================================================
 
-  @UseGuards(OptionalJwtAuthGuard)
+  @UseGuards(JwtAuthGuard)
   @Get(':id')
   async findOne(@Param('id') id: string, @Req() req: Request) {
     const user = req.user as {
@@ -235,7 +221,8 @@ export class MatrimonialUsersController {
   // =========================================================
 
   @Put(':id/approve')
-  @UseGuards(OptionalJwtAuthGuard)
+  @UseGuards(JwtAuthGuard, RolesGuard)
+  @Roles(...MATRIMONY_ADMIN_ROLES)
   async approve(
     @Param('id', ParseIntPipe)
     id: number,
@@ -252,34 +239,33 @@ export class MatrimonialUsersController {
   }
 
   // =========================================================
+  // SET STATUS (Approve / Reject / Deactivate / Pending)
+  // PUT /matrimonial-users/:id/status   body: { status }
+  // =========================================================
+
+  @Put(':id/status')
+  @UseGuards(JwtAuthGuard, RolesGuard)
+  @Roles(...MATRIMONY_ADMIN_ROLES)
+  async setStatus(
+    @Param('id', ParseIntPipe) id: number,
+    @Body() body: UpdateMatrimonialStatusDto,
+    @Req() req: Request,
+  ) {
+    return this.matrimonialUsersService.setStatus(
+      id,
+      body.status,
+      getActivityLogContext(req),
+    );
+  }
+
+  // =========================================================
   // UPDATE MATRIMONIAL USER
   // =========================================================
 
   @Put(':id/my-profile')
   @UseGuards(JwtAuthGuard, MatrimonialProfileOwnerGuard)
   @UseInterceptors(
-    FileInterceptor('photo', {
-      storage: diskStorage({
-        destination: './uploads/matrimonial',
-        filename: (req, file, callback) => {
-          const uniqueName =
-            `${Date.now()}-${Math.round(Math.random() * 1e9)}` +
-            extname(file.originalname);
-
-          callback(null, uniqueName);
-        },
-      }),
-      fileFilter: (req, file, callback) => {
-        if (!file.mimetype.startsWith('image/')) {
-          return callback(new Error('Only image files are allowed'), false);
-        }
-
-        callback(null, true);
-      },
-      limits: {
-        fileSize: 5 * 1024 * 1024,
-      },
-    }),
+    FileInterceptor('photo', photoUploadOptions),
   )
   async updateOwnProfile(
     @Param('id', ParseIntPipe) id: number,
@@ -302,33 +288,10 @@ export class MatrimonialUsersController {
   }
 
   @Put(':id')
-  @UseGuards(OptionalJwtAuthGuard)
+  @UseGuards(JwtAuthGuard, RolesGuard)
+  @Roles(...MATRIMONY_ADMIN_ROLES)
   @UseInterceptors(
-    FileInterceptor('photo', {
-      storage: diskStorage({
-        destination: './uploads/matrimonial',
-
-        filename: (req, file, callback) => {
-          const uniqueName =
-            `${Date.now()}-${Math.round(Math.random() * 1e9)}` +
-            extname(file.originalname);
-
-          callback(null, uniqueName);
-        },
-      }),
-
-      fileFilter: (req, file, callback) => {
-        if (!file.mimetype.startsWith('image/')) {
-          return callback(new Error('Only image files are allowed'), false);
-        }
-
-        callback(null, true);
-      },
-
-      limits: {
-        fileSize: 5 * 1024 * 1024,
-      },
-    }),
+    FileInterceptor('photo', photoUploadOptions),
   )
   async update(
     @Param('id', ParseIntPipe)
@@ -360,7 +323,8 @@ export class MatrimonialUsersController {
   // =========================================================
 
   @Delete(':id')
-  @UseGuards(OptionalJwtAuthGuard)
+  @UseGuards(JwtAuthGuard, RolesGuard)
+  @Roles(...MATRIMONY_ADMIN_ROLES)
   async remove(
     @Param('id', ParseIntPipe)
     id: number,

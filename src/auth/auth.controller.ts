@@ -2,6 +2,7 @@ import {
   Body,
   Controller,
   Get,
+  HttpCode,
   Param,
   ParseIntPipe,
   Patch,
@@ -13,6 +14,7 @@ import {
 import type { Request } from 'express';
 
 import { AuthService } from './auth.service';
+import { MatrimonyLoginDto } from './dto/matrimony-login.dto';
 
 import { JwtAuthGuard } from './jwt-auth.guard';
 
@@ -42,6 +44,20 @@ export class AuthController {
       body.login,
       body.password,
       req.ip || req.socket.remoteAddress || null,
+    );
+  }
+
+  // =========================================================
+  // MATRIMONY LOGIN (email + password, Matrimony accounts only)
+  // POST /auth/matrimony/login
+  // =========================================================
+
+  @Post('matrimony/login')
+  @HttpCode(200)
+  async matrimonyLogin(@Body() body: MatrimonyLoginDto) {
+    return this.authService.matrimonyLogin(
+      body.email ?? body.login ?? '',
+      body.password,
     );
   }
 
