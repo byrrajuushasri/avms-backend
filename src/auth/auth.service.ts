@@ -47,35 +47,48 @@ export class AuthService {
         'If an account exists for this email, password reset instructions will be sent.',
     };
 
-    const member = await this.memberRepository.findOne({
+    // Matrimony accounts do not need a membership registration.
+    // Look up the matrimonial profile by its own email first, then fall back
+    // to a profile linked through a membership record with this email.
+    let matrimonialProfile = await this.matrimonialRepository.findOne({
       where: { email: normalizedEmail },
     });
-    if (!member) {
-      throw new NotFoundException('No member account was found for this email.');
+    let member: MembershipRegister | null = null;
+
+    if (!matrimonialProfile) {
+      member = await this.memberRepository.findOne({
+        where: { email: normalizedEmail },
+      });
+      if (member) {
+        matrimonialProfile = await this.matrimonialRepository.findOne({
+          where: { member_id: member.member_id },
+        });
+      }
     }
 
-    const matrimonialProfile = await this.matrimonialRepository.findOne({
-      where: { member_id: member.member_id },
-    });
     if (!matrimonialProfile) {
       throw new NotFoundException(
-        'This email is not linked to a Matrimony account.',
+        'No Matrimony account was found for this email.',
       );
     }
+
     const accountType = 'matrimonial';
+    // Reset tokens for matrimony accounts are keyed by the profile id so they
+    // work for profiles that have no membership (member_id is null).
+    const tokenAccountKey = `MAT-${matrimonialProfile.id}`;
     const resetToken = randomBytes(32).toString('hex');
     const tokenHash = createHash('sha256').update(resetToken).digest('hex');
     const now = new Date();
     const expiresAt = new Date(now.getTime() + 30 * 60 * 1000);
 
     await this.passwordResetTokenRepository.update(
-      { member_id: member.member_id, used_at: IsNull() },
+      { member_id: tokenAccountKey, used_at: IsNull() },
       { used_at: now },
     );
     await this.passwordResetTokenRepository.save(
       this.passwordResetTokenRepository.create({
         token_hash: tokenHash,
-        member_id: member.member_id,
+        member_id: tokenAccountKey,
         account_type: accountType,
         expires_at: expiresAt,
         used_at: null,
@@ -88,8 +101,8 @@ export class AuthService {
     resetUrl.searchParams.set('token', resetToken);
 
     const emailSent = await this.emailService.sendPasswordResetEmail({
-      email: member.email,
-      name: member.full_name || 'Member',
+      email: matrimonialProfile.email || normalizedEmail,
+      name: matrimonialProfile.full_name || member?.full_name || 'Member',
       resetUrl: resetUrl.toString(),
     });
 
@@ -134,9 +147,14 @@ export class AuthService {
 
         if (resetRecord.account_type === 'matrimonial') {
           const profileRepository = manager.getRepository(MatrimonialUser);
-          const profile = await profileRepository.findOne({
-            where: { member_id: resetRecord.member_id },
-          });
+          // New tokens use "MAT-<profile id>"; older tokens used member_id.
+          const profile = resetRecord.member_id.startsWith('MAT-')
+            ? await profileRepository.findOne({
+                where: { id: Number(resetRecord.member_id.slice(4)) },
+              })
+            : await profileRepository.findOne({
+                where: { member_id: resetRecord.member_id },
+              });
           if (!profile) {
             throw new BadRequestException(
               'The account for this reset link could not be found.',
