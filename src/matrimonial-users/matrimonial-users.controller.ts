@@ -142,6 +142,20 @@ export class MatrimonialUsersController {
     return this.matrimonialUsersService.getSentRequests(user);
   }
 
+  @Get('admin/invitations')
+  @UseGuards(JwtAuthGuard, RolesGuard)
+  @Roles(...MATRIMONY_ADMIN_ROLES)
+  getAdminInvitations() {
+    return this.matrimonialUsersService.getAdminInvitations();
+  }
+
+  @Get('admin/profile-views')
+  @UseGuards(JwtAuthGuard, RolesGuard)
+  @Roles(...MATRIMONY_ADMIN_ROLES)
+  getAdminProfileViews() {
+    return this.matrimonialUsersService.getAdminProfileViews();
+  }
+
   @Get('admin/request-counts')
   @UseGuards(JwtAuthGuard, RolesGuard)
   @Roles(...MATRIMONY_ADMIN_ROLES)

@@ -9,6 +9,7 @@ import { EmailService } from '../email/email.service';
 import { ActivityLogsService } from '../activity-logs/activity-logs.service';
 import { StorageService } from '../storage/storage.service';
 import { MatrimonialInterestRequest } from './entities/matrimonial-interest-request.entity';
+import { MatrimonialProfileView } from './entities/matrimonial-profile-view.entity';
 import { MatrimonialUser } from './entities/matrimonial-user.entity';
 import { MatrimonialUsersService } from './matrimonial-users.service';
 
@@ -74,12 +75,18 @@ const createService = (
       .fn()
       .mockResolvedValue({ key: 'matrimonial/0b1c2d3e-uuid.jpg' }),
   };
+  const profileViewRepository = {
+    findOne: jest.fn().mockResolvedValue(null),
+    create: jest.fn((value: unknown) => value),
+    save: jest.fn().mockResolvedValue(undefined),
+  };
   const service = new MatrimonialUsersService(
     userRepository as unknown as Repository<MatrimonialUser>,
     interestRequestRepository as unknown as Repository<MatrimonialInterestRequest>,
     emailService as unknown as EmailService,
     activityLogsService as unknown as ActivityLogsService,
     storageService as unknown as StorageService,
+    profileViewRepository as unknown as Repository<MatrimonialProfileView>,
   );
 
   return {
@@ -89,6 +96,7 @@ const createService = (
     emailService,
     activityLogsService,
     storageService,
+    profileViewRepository,
   };
 };
 
@@ -258,6 +266,106 @@ describe('MatrimonialUsersService.findOne', () => {
     await expect(
       service.findOne(2, { account_type: 'matrimonial', matrimonial_id: 1 }),
     ).rejects.toThrow(ForbiddenException);
+  });
+
+  it('records a profile view for an accepted connection', async () => {
+    const { service, interestRequestRepository, profileViewRepository } =
+      createService();
+    interestRequestRepository.findOne.mockResolvedValue({
+      id: 25,
+      sender_profile_id: 1,
+      recipient_profile_id: 2,
+      status: 'Accepted',
+    });
+
+    await service.findOne(2, { account_type: 'matrimonial', matrimonial_id: 1 });
+
+    expect(profileViewRepository.save).toHaveBeenCalledWith({
+      viewer_profile_id: 1,
+      viewed_profile_id: 2,
+    });
+  });
+
+  it('does not record views by admins or by the owner', async () => {
+    const { service, profileViewRepository } = createService();
+
+    await service.findOne(2, { role: 'super_admin' });
+    await service.findOne(2, { account_type: 'matrimonial', matrimonial_id: 2 });
+
+    expect(profileViewRepository.save).not.toHaveBeenCalled();
+  });
+
+  it('still returns the profile when recording the view fails', async () => {
+    const { service, interestRequestRepository, profileViewRepository } =
+      createService();
+    interestRequestRepository.findOne.mockResolvedValue({
+      id: 25,
+      sender_profile_id: 1,
+      recipient_profile_id: 2,
+      status: 'Accepted',
+    });
+    profileViewRepository.findOne.mockRejectedValue(new Error('no table'));
+
+    await expect(
+      service.findOne(2, { account_type: 'matrimonial', matrimonial_id: 1 }),
+    ).resolves.toMatchObject({ id: 2 });
+  });
+});
+
+describe('MatrimonialUsersService admin invitations', () => {
+  it('lists each invitation once with sender and receiver details', async () => {
+    const { service, interestRequestRepository } = createService();
+    interestRequestRepository.find.mockResolvedValue([
+      {
+        id: 7,
+        sender_profile_id: 2,
+        recipient_profile_id: 1,
+        status: 'Pending',
+        created_at: new Date('2026-12-01'),
+        updated_at: new Date('2026-12-01'),
+      },
+      {
+        id: 8,
+        sender_profile_id: 1,
+        recipient_profile_id: 99,
+        status: 'Accepted',
+        created_at: new Date('2026-12-02'),
+        updated_at: new Date('2026-12-03'),
+      },
+    ]);
+
+    const invitations = await service.getAdminInvitations();
+
+    expect(invitations).toHaveLength(2);
+    expect(invitations[0]).toMatchObject({
+      id: 7,
+      status: 'Pending',
+      sender: { id: 2, name: 'Female Person', gender: 'Female', deleted: false },
+      receiver: { id: 1, name: 'Male Person', gender: 'Male', deleted: false },
+    });
+    expect(invitations[1].receiver).toMatchObject({ id: 99, deleted: true });
+    expect(JSON.stringify(invitations)).not.toContain('hashed-password');
+    expect(JSON.stringify(invitations)).not.toContain('example.com');
+  });
+
+  it('reports untracked views when the views table is missing', async () => {
+    const { service, profileViewRepository } = createService();
+    const missingTable = () => Promise.reject(new Error("Table doesn't exist"));
+    const builder: Record<string, jest.Mock> = {};
+    for (const method of ['select', 'addSelect', 'groupBy', 'orderBy']) {
+      builder[method] = jest.fn(() => builder);
+    }
+    builder.getRawOne = jest.fn(missingTable);
+    builder.getRawMany = jest.fn(missingTable);
+    Object.assign(profileViewRepository, {
+      count: jest.fn(missingTable),
+      createQueryBuilder: jest.fn(() => builder),
+    });
+
+    await expect(service.getAdminProfileViews()).resolves.toMatchObject({
+      tracked: false,
+      total: 0,
+    });
   });
 });
 

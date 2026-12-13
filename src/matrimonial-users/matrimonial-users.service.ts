@@ -9,12 +9,13 @@ import {
 
 import { InjectRepository } from '@nestjs/typeorm';
 
-import { Raw, Repository } from 'typeorm';
+import { In, MoreThan, Raw, Repository } from 'typeorm';
 
 import * as bcrypt from 'bcrypt';
 
 import { MatrimonialUser } from './entities/matrimonial-user.entity';
 import { MatrimonialInterestRequest } from './entities/matrimonial-interest-request.entity';
+import { MatrimonialProfileView } from './entities/matrimonial-profile-view.entity';
 
 import { EmailService } from '../email/email.service';
 import { StorageService } from '../storage/storage.service';
@@ -35,7 +36,166 @@ export class MatrimonialUsersService {
     private readonly emailService: EmailService,
     private readonly activityLogsService: ActivityLogsService,
     private readonly storageService: StorageService,
+
+    @InjectRepository(MatrimonialProfileView)
+    private readonly profileViewRepository: Repository<MatrimonialProfileView>,
   ) {}
+
+  // =========================================================
+  // ADMIN ANALYTICS
+  // =========================================================
+
+  /**
+   * Every interest request ("invitation") with both the sender's and
+   * the receiver's profile summary, newest first. Each invitation is a
+   * single row, so analytics never count it twice.
+   */
+  async getAdminInvitations() {
+    const requests = await this.interestRequestRepository.find({
+      order: { created_at: 'DESC' },
+    });
+
+    const profileIds = [
+      ...new Set(
+        requests.flatMap((request) => [
+          request.sender_profile_id,
+          request.recipient_profile_id,
+        ]),
+      ),
+    ];
+
+    const profiles = profileIds.length
+      ? await this.userRepository.find({
+          where: { id: In(profileIds) },
+          select: {
+            id: true,
+            full_name: true,
+            surname: true,
+            gender: true,
+            photo: true,
+            status: true,
+            date_of_birth: true,
+            location: true,
+          },
+        })
+      : [];
+
+    const byId = new Map(profiles.map((profile) => [profile.id, profile]));
+    const summary = (id: number) => {
+      const profile = byId.get(id);
+      return {
+        id,
+        name: profile
+          ? [profile.full_name, profile.surname].filter(Boolean).join(' ') ||
+            null
+          : null,
+        gender: profile?.gender ?? null,
+        photo: profile?.photo ?? null,
+        status: profile?.status ?? null,
+        date_of_birth: profile?.date_of_birth ?? null,
+        location: profile?.location ?? null,
+        deleted: !profile,
+      };
+    };
+
+    return requests.map((request) => ({
+      id: request.id,
+      status: request.status,
+      created_at: request.created_at,
+      updated_at: request.updated_at,
+      sender: summary(request.sender_profile_id),
+      receiver: summary(request.recipient_profile_id),
+    }));
+  }
+
+  /**
+   * Profile view totals. Returns tracked: false when the
+   * matrimonial_profile_views table has not been created yet.
+   */
+  async getAdminProfileViews() {
+    try {
+      const [total, uniqueRow, byProfile, byDay] = await Promise.all([
+        this.profileViewRepository.count(),
+        this.profileViewRepository
+          .createQueryBuilder('pv')
+          .select(
+            'COUNT(DISTINCT pv.viewer_profile_id, pv.viewed_profile_id)',
+            'count',
+          )
+          .getRawOne<{ count: string | number }>(),
+        this.profileViewRepository
+          .createQueryBuilder('pv')
+          .select('pv.viewed_profile_id', 'profile_id')
+          .addSelect('COUNT(pv.id)', 'views')
+          .addSelect('COUNT(DISTINCT pv.viewer_profile_id)', 'viewers')
+          .groupBy('pv.viewed_profile_id')
+          .getRawMany<{
+            profile_id: string | number;
+            views: string | number;
+            viewers: string | number;
+          }>(),
+        this.profileViewRepository
+          .createQueryBuilder('pv')
+          // Formatted in SQL so the driver does not shift the day by timezone.
+          .select("DATE_FORMAT(pv.created_at, '%Y-%m-%d')", 'date')
+          .addSelect('COUNT(pv.id)', 'views')
+          .groupBy("DATE_FORMAT(pv.created_at, '%Y-%m-%d')")
+          .orderBy('date', 'ASC')
+          .getRawMany<{ date: string | Date; views: string | number }>(),
+      ]);
+
+      return {
+        tracked: true,
+        total,
+        unique: Number(uniqueRow?.count ?? 0),
+        by_profile: byProfile.map((row) => ({
+          profile_id: Number(row.profile_id),
+          views: Number(row.views),
+          viewers: Number(row.viewers),
+        })),
+        by_day: byDay.map((row) => ({
+          date:
+            row.date instanceof Date
+              ? row.date.toISOString().slice(0, 10)
+              : String(row.date).slice(0, 10),
+          views: Number(row.views),
+        })),
+      };
+    } catch (error) {
+      this.logger.warn(
+        `Profile view analytics unavailable: ${error instanceof Error ? error.message : String(error)}`,
+      );
+      return { tracked: false, total: 0, unique: 0, by_profile: [], by_day: [] };
+    }
+  }
+
+  /**
+   * Records a profile view. Repeat views of the same profile by the same
+   * viewer within 30 minutes are ignored. Never fails the request.
+   */
+  private async recordProfileView(viewerProfileId: number, viewedProfileId: number) {
+    try {
+      const recent = await this.profileViewRepository.findOne({
+        where: {
+          viewer_profile_id: viewerProfileId,
+          viewed_profile_id: viewedProfileId,
+          created_at: MoreThan(new Date(Date.now() - 30 * 60 * 1000)),
+        },
+      });
+      if (recent) return;
+
+      await this.profileViewRepository.save(
+        this.profileViewRepository.create({
+          viewer_profile_id: viewerProfileId,
+          viewed_profile_id: viewedProfileId,
+        }),
+      );
+    } catch (error) {
+      this.logger.warn(
+        `Could not record profile view: ${error instanceof Error ? error.message : String(error)}`,
+      );
+    }
+  }
 
   /**
    * Uploads a profile photo to the storage bucket and returns its key
@@ -1247,6 +1407,10 @@ export class MatrimonialUsersService {
       throw new ForbiddenException(
         'This profile is available after the owner accepts your interest request.',
       );
+    }
+
+    if (viewerProfileId && !isProfileOwner && !isAdmin) {
+      await this.recordProfileView(viewerProfileId, matrimonial.id);
     }
 
     return {

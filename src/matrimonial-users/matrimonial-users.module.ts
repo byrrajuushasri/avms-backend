@@ -7,6 +7,7 @@ import { MatrimonialProfileOwnerGuard } from './matrimonial-profile-owner.guard'
 
 import { MatrimonialUser } from './entities/matrimonial-user.entity';
 import { MatrimonialInterestRequest } from './entities/matrimonial-interest-request.entity';
+import { MatrimonialProfileView } from './entities/matrimonial-profile-view.entity';
 
 import { EmailModule } from '../email/email.module';
 import { ActivityLogsModule } from '../activity-logs/activity-logs.module';
@@ -20,6 +21,7 @@ import { RolesGuard } from '../auth/roles.guard';
     TypeOrmModule.forFeature([
       MatrimonialUser,
       MatrimonialInterestRequest,
+      MatrimonialProfileView,
     ]),
 
     EmailModule,
