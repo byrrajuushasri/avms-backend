@@ -41,16 +41,25 @@ describe('AuthService standalone matrimonial accounts', () => {
     const jwtService = {
       signAsync: jest.fn().mockResolvedValue('signed-token'),
     };
+    const activityLogsService = {
+      record: jest.fn().mockResolvedValue(undefined),
+    };
     const service = new AuthService(
       memberRepository as unknown as Repository<MembershipRegister>,
       matrimonialRepository as unknown as Repository<MatrimonialUser>,
       {} as Repository<PasswordResetToken>,
       jwtService as unknown as JwtService,
       {} as EmailService,
-      {} as ActivityLogsService,
+      activityLogsService as unknown as ActivityLogsService,
     );
 
-    return { service, memberRepository, matrimonialRepository, jwtService };
+    return {
+      service,
+      memberRepository,
+      matrimonialRepository,
+      jwtService,
+      activityLogsService,
+    };
   };
 
   afterEach(() => {
@@ -153,6 +162,43 @@ describe('AuthService standalone matrimonial accounts', () => {
     await expect(
       service.matrimonyLogin('test@example.com', 'wrong'),
     ).rejects.toThrow(UnauthorizedException);
+  });
+
+  it('records Matrimony logins and failed attempts in the audit log', async () => {
+    comparePassword.mockResolvedValueOnce(true).mockResolvedValueOnce(false);
+    const { service, activityLogsService } = createService();
+
+    await service.matrimonyLogin('test@example.com', 'password', '10.0.0.1');
+    await expect(
+      service.matrimonyLogin('test@example.com', 'wrong', '10.0.0.2'),
+    ).rejects.toThrow(UnauthorizedException);
+
+    expect(activityLogsService.record).toHaveBeenNthCalledWith(
+      1,
+      expect.objectContaining({
+        action: 'login',
+        module: 'matrimony-user',
+        userId: null,
+        userName: 'Test Person (#17)',
+        ipAddress: '10.0.0.1',
+      }),
+    );
+    expect(activityLogsService.record).toHaveBeenNthCalledWith(
+      2,
+      expect.objectContaining({ action: 'login_failed', module: 'matrimony-user' }),
+    );
+  });
+
+  it('still signs in when the audit log cannot be written', async () => {
+    comparePassword.mockResolvedValue(true);
+    const { service, activityLogsService } = createService();
+    activityLogsService.record.mockRejectedValue(new Error('db down'));
+    const warn = jest.spyOn(console, 'warn').mockImplementation(() => undefined);
+
+    await expect(
+      service.matrimonyLogin('test@example.com', 'password'),
+    ).resolves.toMatchObject({ access_token: 'signed-token' });
+    warn.mockRestore();
   });
 
   it('rejects an unknown Matrimony email', async () => {

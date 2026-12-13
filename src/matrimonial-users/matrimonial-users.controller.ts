@@ -115,7 +115,11 @@ export class MatrimonialUsersController {
       member_id?: string;
     };
 
-    return this.matrimonialUsersService.sendInterestRequest(id, user);
+    return this.matrimonialUsersService.sendInterestRequest(
+      id,
+      user,
+      getActivityLogContext(req).ipAddress,
+    );
   }
 
   @Get('requests/received')
@@ -182,7 +186,11 @@ export class MatrimonialUsersController {
       member_id?: string;
     };
 
-    return this.matrimonialUsersService.acceptInterestRequest(requestId, user);
+    return this.matrimonialUsersService.acceptInterestRequest(
+      requestId,
+      user,
+      getActivityLogContext(req).ipAddress,
+    );
   }
 
   @Get('connections')

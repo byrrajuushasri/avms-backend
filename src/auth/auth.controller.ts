@@ -54,10 +54,11 @@ export class AuthController {
 
   @Post('matrimony/login')
   @HttpCode(200)
-  async matrimonyLogin(@Body() body: MatrimonyLoginDto) {
+  async matrimonyLogin(@Req() req: Request, @Body() body: MatrimonyLoginDto) {
     return this.authService.matrimonyLogin(
       body.email ?? body.login ?? '',
       body.password,
+      req.ip || req.socket.remoteAddress || null,
     );
   }
 
@@ -68,12 +69,16 @@ export class AuthController {
 
   @Post('forgot-password')
   async forgotPassword(
+    @Req() req: Request,
     @Body()
     body: {
       email: string;
     },
   ) {
-    return this.authService.requestPasswordReset(body.email);
+    return this.authService.requestPasswordReset(
+      body.email,
+      req.ip || req.socket.remoteAddress || null,
+    );
   }
 
   // =========================================================
@@ -83,13 +88,18 @@ export class AuthController {
 
   @Post('reset-password')
   async resetPassword(
+    @Req() req: Request,
     @Body()
     body: {
       token: string;
       password: string;
     },
   ) {
-    return this.authService.resetPassword(body.token, body.password);
+    return this.authService.resetPassword(
+      body.token,
+      body.password,
+      req.ip || req.socket.remoteAddress || null,
+    );
   }
 
   // =========================================================

@@ -312,6 +312,28 @@ describe('MatrimonialUsersService.findOne', () => {
   });
 });
 
+describe('MatrimonialUsersService Matrimony user audit log', () => {
+  it('records an interest request sent by a Matrimony user', async () => {
+    const { service, interestRequestRepository, activityLogsService } = createService();
+    interestRequestRepository.save.mockImplementation(async (request: object) => ({ id: 30, ...request }));
+
+    await service.sendInterestRequest(
+      2,
+      { account_type: 'matrimonial', matrimonial_id: 1 },
+      '10.0.0.9',
+    );
+
+    expect(activityLogsService.record).toHaveBeenCalledWith(
+      expect.objectContaining({
+        action: 'interest_sent',
+        module: 'matrimony-user',
+        userName: 'Male Person (#1)',
+        ipAddress: '10.0.0.9',
+      }),
+    );
+  });
+});
+
 describe('MatrimonialUsersService admin invitations', () => {
   it('lists each invitation once with sender and receiver details', async () => {
     const { service, interestRequestRepository } = createService();

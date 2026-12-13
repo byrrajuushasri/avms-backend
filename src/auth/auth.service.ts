@@ -92,7 +92,40 @@ export class AuthService {
   // credentials and Membership IDs are never used here.
   // =========================================================
 
-  async matrimonyLogin(login: string, password: string) {
+  /**
+   * Audit log entry for something a Matrimony user did. Logging must never
+   * break the user's request, so failures are only written to the console.
+   */
+  private async logMatrimonyUserEvent(
+    profile: { id: number; full_name?: string | null; email?: string | null } | null,
+    action: string,
+    description: string,
+    ipAddress?: string | null,
+  ) {
+    try {
+      await this.activityLogsService.record({
+        userId: null,
+        userName: profile
+          ? `${profile.full_name || profile.email || 'Matrimony user'} (#${profile.id})`
+          : null,
+        action,
+        module: 'matrimony-user',
+        description,
+        ipAddress: ipAddress ?? null,
+      });
+    } catch (error) {
+      console.warn(
+        'Could not record Matrimony audit log:',
+        error instanceof Error ? error.message : error,
+      );
+    }
+  }
+
+  async matrimonyLogin(
+    login: string,
+    password: string,
+    ipAddress?: string | null,
+  ) {
     if (!login?.trim() || !password) {
       throw new BadRequestException('Email and password are required');
     }
@@ -100,15 +133,37 @@ export class AuthService {
     const profile = await this.findMatrimonialByLogin(login);
 
     if (!profile?.password) {
+      await this.logMatrimonyUserEvent(
+        profile,
+        'login_failed',
+        profile
+          ? 'Login failed: no password has been set for this account.'
+          : `Login failed: no Matrimony account for "${login.trim().slice(0, 100)}".`,
+        ipAddress,
+      );
       throw new UnauthorizedException('Invalid email or password');
     }
 
     const passwordValid = await bcrypt.compare(password, profile.password);
     if (!passwordValid) {
+      await this.logMatrimonyUserEvent(
+        profile,
+        'login_failed',
+        'Login failed: incorrect password.',
+        ipAddress,
+      );
       throw new UnauthorizedException('Invalid email or password');
     }
 
     const status = String(profile.status || 'Pending').trim().toLowerCase();
+    if (status !== 'approved') {
+      await this.logMatrimonyUserEvent(
+        profile,
+        'login_blocked',
+        `Login blocked: profile status is ${status}.`,
+        ipAddress,
+      );
+    }
     if (status === 'rejected') {
       throw new ForbiddenException(
         'Your matrimonial profile was not approved. Please contact the administrator.',
@@ -136,6 +191,13 @@ export class AuthService {
       gender: profile.gender,
     });
 
+    await this.logMatrimonyUserEvent(
+      profile,
+      'login',
+      'Matrimony user logged in.',
+      ipAddress,
+    );
+
     return {
       message: 'Login successful',
       access_token,
@@ -145,7 +207,7 @@ export class AuthService {
     };
   }
 
-  async requestPasswordReset(email: string) {
+  async requestPasswordReset(email: string, ipAddress?: string | null) {
     const normalizedEmail = email?.trim().toLowerCase();
     if (!normalizedEmail) {
       throw new BadRequestException('Email is required');
@@ -201,6 +263,15 @@ export class AuthService {
       resetUrl: resetUrl.toString(),
     });
 
+    await this.logMatrimonyUserEvent(
+      matrimonialProfile,
+      'password_reset_requested',
+      emailSent
+        ? 'Requested a password reset email.'
+        : 'Requested a password reset email, but the email could not be sent.',
+      ipAddress,
+    );
+
     if (!emailSent) {
       await this.passwordResetTokenRepository.update(
         { token_hash: tokenHash, used_at: IsNull() },
@@ -212,7 +283,11 @@ export class AuthService {
     return genericResponse;
   }
 
-  async resetPassword(token: string, password: string) {
+  async resetPassword(
+    token: string,
+    password: string,
+    ipAddress?: string | null,
+  ) {
     if (!token || !password) {
       throw new BadRequestException('Reset token and new password are required');
     }
@@ -225,6 +300,8 @@ export class AuthService {
     const tokenHash = createHash('sha256').update(token).digest('hex');
     const now = new Date();
     const hashedPassword = await bcrypt.hash(password, 12);
+
+    let resetProfile: MatrimonialUser | null = null;
 
     await this.passwordResetTokenRepository.manager.transaction(
       async (manager) => {
@@ -257,6 +334,7 @@ export class AuthService {
           }
           profile.password = hashedPassword;
           await profileRepository.save(profile);
+          resetProfile = profile;
         } else {
           const memberRepository = manager.getRepository(MembershipRegister);
           const member = await memberRepository.findOne({
@@ -275,6 +353,15 @@ export class AuthService {
         await resetTokenRepository.save(resetRecord);
       },
     );
+
+    if (resetProfile) {
+      await this.logMatrimonyUserEvent(
+        resetProfile,
+        'password_reset',
+        'Password changed using an email reset link.',
+        ipAddress,
+      );
+    }
 
     return { message: 'Password updated successfully. You can now log in.' };
   }
@@ -302,7 +389,7 @@ export class AuthService {
       // Backward compatibility for older website builds that still post
       // Matrimony credentials here. This authenticates against the Matrimony
       // table only; it never uses Membership data.
-      return this.matrimonyLogin(normalizedLogin, password);
+      return this.matrimonyLogin(normalizedLogin, password, ipAddress);
     }
 
     // Member does not have password yet

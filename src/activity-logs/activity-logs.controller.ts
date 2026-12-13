@@ -15,6 +15,7 @@ import { Roles } from '../auth/roles.decorator';
 import { RolesGuard } from '../auth/roles.guard';
 import { getActivityLogContext } from './activity-log-context';
 import { ActivityLogsService } from './activity-logs.service';
+import type { ActivityLogFilters } from './activity-logs.service';
 
 @Controller('activity-logs')
 @UseGuards(JwtAuthGuard, RolesGuard)
@@ -33,8 +34,28 @@ export class ActivityLogsController {
   findLatest(
     @Query('page', new DefaultValuePipe(1), ParseIntPipe) page: number,
     @Query('limit', new DefaultValuePipe(10), ParseIntPipe) limit: number,
+    @Query('scope') scope?: string,
+    @Query('module') module?: string,
+    @Query('action') action?: string,
+    @Query('search') search?: string,
+    @Query('from') from?: string,
+    @Query('to') to?: string,
   ) {
-    return this.activityLogsService.findLatest(page, limit);
+    const filters: ActivityLogFilters = {
+      scope:
+        scope === 'admin' || scope === 'matrimony-user' ? scope : 'all',
+      module: typeof module === 'string' ? module : undefined,
+      action: typeof action === 'string' ? action : undefined,
+      search: typeof search === 'string' ? search : undefined,
+      from: typeof from === 'string' ? from : undefined,
+      to: typeof to === 'string' ? to : undefined,
+    };
+    return this.activityLogsService.findLatest(page, limit, filters);
+  }
+
+  @Get('facets')
+  getFacets() {
+    return this.activityLogsService.getFacets();
   }
 
   @Post('logout')

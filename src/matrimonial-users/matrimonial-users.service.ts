@@ -41,6 +41,32 @@ export class MatrimonialUsersService {
     private readonly profileViewRepository: Repository<MatrimonialProfileView>,
   ) {}
 
+  /**
+   * Audit log entry for something a Matrimony user did themselves.
+   * Never fails the request.
+   */
+  private async logMatrimonyUserEvent(
+    profile: { id: number; full_name?: string | null; email?: string | null },
+    action: string,
+    description: string,
+    ipAddress?: string | null,
+  ) {
+    try {
+      await this.activityLogsService.record({
+        userId: null,
+        userName: `${profile.full_name || profile.email || 'Matrimony user'} (#${profile.id})`,
+        action,
+        module: 'matrimony-user',
+        description,
+        ipAddress: ipAddress ?? null,
+      });
+    } catch (error) {
+      this.logger.warn(
+        `Could not record Matrimony audit log: ${error instanceof Error ? error.message : String(error)}`,
+      );
+    }
+  }
+
   // =========================================================
   // ADMIN ANALYTICS
   // =========================================================
@@ -258,6 +284,7 @@ export class MatrimonialUsersService {
       member_id?: string;
       role?: string;
     },
+    ipAddress?: string | null,
   ) {
     const sender = await this.getAuthenticatedProfile(user);
 
@@ -295,6 +322,13 @@ export class MatrimonialUsersService {
       status: 'Pending',
     });
     const savedRequest = await this.interestRequestRepository.save(request);
+
+    await this.logMatrimonyUserEvent(
+      sender,
+      'interest_sent',
+      `Sent an interest request to ${recipient.full_name || 'a profile'} (#${recipient.id}).`,
+      ipAddress,
+    );
 
     return {
       message: 'Interest request sent successfully.',
@@ -489,6 +523,7 @@ export class MatrimonialUsersService {
       matrimonial_id?: number;
       member_id?: string;
     },
+    ipAddress?: string | null,
   ) {
     const recipient = await this.getAuthenticatedProfile(user);
     const request = await this.interestRequestRepository.findOne({
@@ -509,6 +544,13 @@ export class MatrimonialUsersService {
     if (request.status === 'Pending') {
       request.status = 'Accepted';
       await this.interestRequestRepository.save(request);
+
+      await this.logMatrimonyUserEvent(
+        recipient,
+        'interest_accepted',
+        `Accepted the interest request from profile #${request.sender_profile_id}.`,
+        ipAddress,
+      );
 
       try {
         const requester = await this.userRepository.findOne({
@@ -968,11 +1010,16 @@ export class MatrimonialUsersService {
       console.log('Matrimonial record saved:', savedUser.id);
 
       await this.activityLogsService.record({
-        userId: activityContext?.userId,
-        userName: activityContext?.userName ?? savedUser.full_name ?? null,
+        userId: activityContext?.userId ?? null,
+        userName: activityContext?.userId
+          ? activityContext.userName ?? null
+          : `${savedUser.full_name || savedUser.email || 'Matrimony user'} (#${savedUser.id})`,
         action: 'registration',
-        module: 'matrimony',
-        description: `Matrimony registration submitted for profile ${savedUser.id}.`,
+        // Self-registration (no admin session) is a Matrimony user action.
+        module: activityContext?.userId ? 'matrimony' : 'matrimony-user',
+        description: activityContext?.userId
+          ? `Matrimony profile ${savedUser.id} added by an administrator.`
+          : `Registered a new Matrimony profile (#${savedUser.id}).`,
         ipAddress: activityContext?.ipAddress,
       });
 
@@ -1456,7 +1503,28 @@ export class MatrimonialUsersService {
       );
     }
 
-    return this.update(id, data, photo, activityContext);
+    const result = await this.update(id, data, photo, activityContext, {
+      skipAdminLog: true,
+    });
+
+    const changedFields = Object.keys(data ?? {}).filter(
+      (key) => key !== 'password',
+    );
+    await this.logMatrimonyUserEvent(
+      { id, full_name: (result as { data?: { full_name?: string | null } })?.data?.full_name ?? null },
+      'profile_updated',
+      [
+        'Updated their own profile',
+        changedFields.length ? `(${changedFields.slice(0, 12).join(', ')})` : '',
+        photo ? 'and uploaded a new photo' : '',
+        typeof data?.password === 'string' && data.password.trim() ? 'and changed the password' : '',
+      ]
+        .filter(Boolean)
+        .join(' ') + '.',
+      activityContext?.ipAddress,
+    );
+
+    return result;
   }
 
   async update(
@@ -1464,6 +1532,7 @@ export class MatrimonialUsersService {
     data: any,
     photo?: Express.Multer.File,
     activityContext?: ActivityLogContext,
+    options?: { skipAdminLog?: boolean },
   ) {
     console.log('========== MATRIMONIAL UPDATE ==========');
 
@@ -1863,14 +1932,16 @@ export class MatrimonialUsersService {
 
       console.log('Matrimonial member updated:', updatedUser.id);
 
-      await this.activityLogsService.record({
-        userId: activityContext?.userId,
-        userName: activityContext?.userName,
-        action: 'update',
-        module: 'matrimony',
-        description: `Matrimony profile updated for ${updatedUser.full_name || `profile ${updatedUser.id}`}.`,
-        ipAddress: activityContext?.ipAddress,
-      });
+      if (!options?.skipAdminLog) {
+        await this.activityLogsService.record({
+          userId: activityContext?.userId,
+          userName: activityContext?.userName,
+          action: 'update',
+          module: 'matrimony',
+          description: `Matrimony profile updated for ${updatedUser.full_name || `profile ${updatedUser.id}`}.`,
+          ipAddress: activityContext?.ipAddress,
+        });
+      }
 
       return {
         success: true,
