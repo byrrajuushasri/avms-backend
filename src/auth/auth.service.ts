@@ -265,11 +265,18 @@ export class AuthService {
       };
     }
 
-    const matrimonialProfile = await this.matrimonialRepository.findOne({
-      where: {
-        member_id: member.member_id,
-      },
-    });
+    // A matrimony profile may be linked to the membership, or it may have been
+    // registered directly with the same email/mobile (no membership link).
+    const matrimonialProfile =
+      (await this.matrimonialRepository.findOne({
+        where: { member_id: member.member_id },
+      })) ||
+      (await this.matrimonialRepository.findOne({
+        where: [
+          { email: normalizedLogin.toLowerCase() },
+          { mobile: normalizedLogin },
+        ],
+      }));
 
     if (matrimonialProfile?.password) {
       const matrimonialPasswordValid = await bcrypt.compare(
@@ -350,6 +357,9 @@ export class AuthService {
 
     // Member does not have password yet
     if (!member.password) {
+      if (matrimonialProfile?.password) {
+        throw new UnauthorizedException('Invalid email/mobile or password');
+      }
       throw new UnauthorizedException(
         'Password has not been created for this account. Please contact administrator.',
       );
