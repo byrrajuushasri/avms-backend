@@ -15,6 +15,7 @@ import * as bcrypt from 'bcrypt';
 
 import { MembershipRegister } from '../membership-register/entities/membership-register.entity';
 import { MatrimonialUser } from '../matrimonial-users/entities/matrimonial-user.entity';
+import { daysRemaining } from '../matrimony-registrations/validity';
 import { PasswordResetToken } from './password-reset-token.entity';
 import { EmailService } from '../email/email.service';
 import { ActivityLogsService } from '../activity-logs/activity-logs.service';
@@ -164,7 +165,16 @@ export class AuthService {
       throw new UnauthorizedException('Invalid email or password');
     }
 
-    const status = String(profile.status || 'Pending').trim().toLowerCase();
+    let status = String(profile.status || 'Pending').trim().toLowerCase();
+    // An approved registration whose validity has ended is expired even if
+    // the daily job has not marked it yet.
+    if (
+      status === 'approved' &&
+      profile.expiry_date &&
+      daysRemaining(profile.expiry_date) <= 0
+    ) {
+      status = 'expired';
+    }
     if (status !== 'approved') {
       await this.logMatrimonyUserEvent(
         profile,
@@ -177,6 +187,15 @@ export class AuthService {
       throw new ForbiddenException(
         'Your matrimonial profile was not approved. Please contact the administrator.',
       );
+    }
+    if (status === 'expired') {
+      throw new ForbiddenException({
+        statusCode: 403,
+        error: 'Forbidden',
+        code: 'REGISTRATION_EXPIRED',
+        message:
+          'Your free registration has expired. Your profile is kept safely. You can request a 180-day extension with a three-digit volunteer contribution.',
+      });
     }
     if (status === 'inactive') {
       throw new ForbiddenException(

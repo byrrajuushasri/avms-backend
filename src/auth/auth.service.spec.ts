@@ -155,6 +155,31 @@ describe('AuthService standalone matrimonial accounts', () => {
     expect(memberRepository.findOne).not.toHaveBeenCalled();
   });
 
+  it.each([
+    ['marked Expired', { status: 'Expired' }],
+    ['approved but past its expiry date', { expiry_date: new Date(Date.now() - 2 * 86_400_000) }],
+  ])('blocks a registration that is %s and offers an extension', async (_label, override) => {
+    comparePassword.mockResolvedValue(true);
+    const { service, matrimonialRepository, jwtService } = createService();
+    matrimonialRepository.findOne.mockResolvedValue({ ...profile, ...override });
+
+    const attempt = service.matrimonyLogin('test@example.com', 'password');
+
+    await expect(attempt).rejects.toThrow(ForbiddenException);
+    await expect(
+      service.matrimonyLogin('test@example.com', 'password').catch((e: ForbiddenException) => e.getResponse()),
+    ).resolves.toMatchObject({ code: 'REGISTRATION_EXPIRED' });
+    expect(jwtService.signAsync).not.toHaveBeenCalled();
+  });
+
+  it('still signs in an approved registration that has days left', async () => {
+    comparePassword.mockResolvedValue(true);
+    const { service, matrimonialRepository } = createService();
+    matrimonialRepository.findOne.mockResolvedValue({ ...profile, expiry_date: new Date(Date.now() + 5 * 86_400_000) });
+
+    await expect(service.matrimonyLogin('test@example.com', 'password')).resolves.toHaveProperty('access_token');
+  });
+
   it('rejects an incorrect Matrimony password', async () => {
     comparePassword.mockResolvedValue(false);
     const { service } = createService();

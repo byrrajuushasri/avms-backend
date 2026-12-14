@@ -22,6 +22,7 @@ import { EmailService } from '../email/email.service';
 import { StorageService } from '../storage/storage.service';
 import { ActivityLogsService } from '../activity-logs/activity-logs.service';
 import { PasswordResetToken } from '../auth/password-reset-token.entity';
+import { daysRemaining } from '../matrimony-registrations/validity';
 import type { ActivityLogContext } from '../activity-logs/activity-log.types';
 
 @Injectable()
@@ -256,6 +257,23 @@ export class MatrimonialUsersService {
    * Membership IDs are not accepted: Matrimony access requires a Matrimony
    * account.
    */
+  /** Approved, but its validity date has passed (job not run yet). */
+  private isPastExpiry(profile: MatrimonialUser) {
+    return Boolean(
+      profile.expiry_date && daysRemaining(profile.expiry_date) <= 0,
+    );
+  }
+
+  /** Browsing and sending interest need an active registration. */
+  private assertActiveRegistration(profile: MatrimonialUser) {
+    const status = String(profile.status || '').trim().toLowerCase();
+    if (status === 'expired' || (status === 'approved' && this.isPastExpiry(profile))) {
+      throw new ForbiddenException(
+        'Your free registration has expired. You can request a 180-day extension.',
+      );
+    }
+  }
+
   private async getAuthenticatedProfile(user?: {
     account_type?: string;
     matrimonial_id?: number;
@@ -289,6 +307,7 @@ export class MatrimonialUsersService {
     ipAddress?: string | null,
   ) {
     const sender = await this.getAuthenticatedProfile(user);
+    this.assertActiveRegistration(sender);
 
     if (sender.id === recipientProfileId) {
       throw new BadRequestException(
@@ -1191,6 +1210,14 @@ export class MatrimonialUsersService {
     // ALREADY APPROVED
     // =======================================================
 
+    // An expired registration is renewed only through an approved 180-day
+    // extension; approving it again would restart the free period.
+    if (String(matrimonial.status).toLowerCase() === 'expired') {
+      throw new BadRequestException(
+        'This registration has expired. Approve a 180-day extension under Matrimony → Registrations & Extensions to reactivate it.',
+      );
+    }
+
     if (String(matrimonial.status).toLowerCase() === 'approved') {
       return {
         success: false,
@@ -1427,6 +1454,7 @@ export class MatrimonialUsersService {
     }
 
     const ownProfile = await this.getAuthenticatedProfile(user);
+    this.assertActiveRegistration(ownProfile);
     const ownGender =
       this.normalizeGender(ownProfile.gender) ||
       this.normalizeGender(user?.gender);
@@ -1449,6 +1477,7 @@ export class MatrimonialUsersService {
           matrimonial.id !== ownProfile.id &&
           String(matrimonial.status || '').trim().toLowerCase() ===
             'approved' &&
+          !this.isPastExpiry(matrimonial) &&
           this.normalizeGender(matrimonial.gender) === oppositeGender,
       )
       .map((matrimonial) => this.toPublicProfile(matrimonial));

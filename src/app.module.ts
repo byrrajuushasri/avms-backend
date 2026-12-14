@@ -1,6 +1,7 @@
 import { Module } from '@nestjs/common';
 import { ConfigModule, ConfigService } from '@nestjs/config';
 import { TypeOrmModule } from '@nestjs/typeorm';
+import { ScheduleModule } from '@nestjs/schedule';
 
 import { MatrimonialUsersModule } from './matrimonial-users/matrimonial-users.module';
 import { MembershipRegisterModule } from './membership-register/membership-register.module';
@@ -18,12 +19,15 @@ import { EmailModule } from './email/email.module';
 import { ContactMessagesModule } from './contact-messages/contact-messages.module';
 import { StorageModule } from './storage/storage.module';
 import { ActivityLogsModule } from './activity-logs/activity-logs.module';
+import { MatrimonyRegistrationsModule } from './matrimony-registrations/matrimony-registrations.module';
 
 @Module({
   imports: [
     ConfigModule.forRoot({
       isGlobal: true,
     }),
+
+    ScheduleModule.forRoot(),
 
     TypeOrmModule.forRootAsync({
       imports: [ConfigModule],
@@ -56,6 +60,7 @@ import { ActivityLogsModule } from './activity-logs/activity-logs.module';
     ContactMessagesModule,
     StorageModule,
     ActivityLogsModule,
+    MatrimonyRegistrationsModule,
   ],
 })
 export class AppModule {}

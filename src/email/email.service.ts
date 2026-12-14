@@ -76,6 +76,7 @@ export class EmailService {
           <p>After approval, sign in with the email address and password you provided during registration to view your profile and search approved profiles.</p>
           ${memberId ? `<p><strong>Membership ID:</strong> ${this.escapeHtml(memberId)}</p>` : ''}
           <p><strong>Matrimonial ID:</strong> ${matrimonialId}</p>
+          ${this.policyHtml()}
           <p>Regards,<br /><strong>Telangana State Arya Vysya Mahasabha</strong></p>
         </div>
       `,
@@ -284,12 +285,7 @@ export class EmailService {
             <p><strong style="color:#800018">Registration Type:</strong> FREE REGISTRATION</p>
             <p><strong style="color:#800018">Validity:</strong> 99 days</p>
 
-            <p>
-              Your free registration is valid for 99 days.
-              An extension of 180 days may be available with
-              volunteer contribution, subject to the applicable
-              Mahasabha rules.
-            </p>
+            ${this.policyHtml()}
 
             <p>Thank you for registering with us.</p>
 
@@ -315,6 +311,146 @@ export class EmailService {
 
       this.logger.error(`Failed to send matrimony approval email: ${message}`);
       return false;
+    }
+  }
+
+  // =========================================================
+  // REGISTRATION VALIDITY: EXPIRY REMINDERS AND EXTENSIONS
+  // =========================================================
+
+  /** Policy text shown in every validity email (same as the website). */
+  private policyHtml(): string {
+    return `
+      <div style="margin:20px 0;padding:16px 18px;border:1px solid #e9d8b4;border-left:4px solid #a67816;border-radius:8px;background:#fffaf0">
+        <p style="margin:0 0 4px;font-weight:bold;color:#800018">FREE REGISTRATION</p>
+        <p style="margin:0 0 12px">Registration is free and valid for up to 99 days.</p>
+        <p style="margin:0 0 4px;font-weight:bold;color:#800018">FREE REGISTRATION EXTENSION</p>
+        <p style="margin:0">Registration may be extended by 180 days with volunteer contribution in three digits.</p>
+      </div>`;
+  }
+
+  private validityEmailShell(name: string, body: string): string {
+    const site = process.env.FRONTEND_URL || 'https://www.aaryavysyamahasabha.com';
+    return `
+      <div style="font-family:Arial,sans-serif;color:#333;line-height:1.6;max-width:600px">
+        <h2 style="color:#800018;margin-bottom:4px">Telangana State Arya Vysya Mahasabha</h2>
+        <p style="margin-top:0;color:#a67816;font-weight:bold">AVMS Matrimony – Matrimonial Introduction Platform</p>
+        <p>Dear ${this.escapeHtml(name)},</p>
+        ${body}
+        ${this.policyHtml()}
+        <p>Visit: <a href="${this.escapeHtml(site)}" style="color:#800018">${this.escapeHtml(site.replace(/^https?:\/\//, ''))}</a></p>
+        <p>Regards,<br /><strong>Telangana State Arya Vysya Mahasabha</strong><br />AVMS Matrimony Team</p>
+      </div>`;
+  }
+
+  private static readonly REMINDER_SUBJECTS: Record<string, string> = {
+    '30_days': 'AVMS Matrimony – Your Free Registration Expires in 30 Days',
+    '15_days': 'AVMS Matrimony – Your Free Registration Expires in 15 Days',
+    '7_days': 'AVMS Matrimony – Your Free Registration Expires in 7 Days',
+    '3_days': 'AVMS Matrimony – Only 3 Days Left on Your Free Registration',
+    '1_day': 'AVMS Matrimony – Your Free Registration Expires Tomorrow',
+    expired: 'AVMS Matrimony – Your Free Registration Has Expired',
+  };
+
+  /**
+   * Expiry reminder. One template per stage (30, 15, 7, 3, 1 day, expired);
+   * every one explains the 180-day extension. Returns the failure reason
+   * so it can be stored in the reminder history.
+   */
+  async sendMatrimonyExpiryReminderEmail(params: {
+    email: string;
+    name: string;
+    reminderType: string;
+    expiryDate: Date;
+    daysLeft: number;
+    validityDays?: number;
+  }): Promise<{ sent: boolean; error?: string }> {
+    const { email, name, reminderType, expiryDate, daysLeft } = params;
+    const subject =
+      EmailService.REMINDER_SUBJECTS[reminderType] ??
+      EmailService.REMINDER_SUBJECTS['30_days'];
+    const date = this.formatIstDate(expiryDate);
+    const expired = reminderType === 'expired';
+    const lead = expired
+      ? `<p>Your AVMS Matrimony registration expired on <strong style="color:#800018">${date}</strong>. Your profile and photos are kept safely, but the profile is no longer shown to other members and you cannot sign in until it is extended.</p>`
+      : `<p>Your registration is scheduled to expire on <strong style="color:#800018">${date}</strong>${
+          daysLeft === 1 ? ' (<strong>tomorrow</strong>)' : ` (in <strong>${daysLeft} days</strong>)`
+        }.</p>`;
+    const body = `
+      <p>Thank you for being part of Telangana State Arya Vysya Mahasabha – Matrimonial Introduction Platform.</p>
+      <p>Your free registration is valid for 99 days.</p>
+      ${lead}
+      <p>To continue using the platform, you may request a <strong>180-day registration extension</strong> with a three-digit volunteer contribution${
+        expired
+          ? '. You can send the request from the Matrimony login page, or contact the AVMS administration.'
+          : '. You can send the request from your profile page after signing in, or contact the AVMS administration.'
+      }</p>
+      <p>Please contact the AVMS administration for extension details.</p>`;
+    return this.sendEmailDetailed(
+      email,
+      subject,
+      this.validityEmailShell(name, body),
+      `Matrimony ${reminderType} reminder`,
+    );
+  }
+
+  /** Confirmation that an admin approved a 180-day extension. */
+  async sendMatrimonyExtensionApprovedEmail(params: {
+    email: string;
+    name: string;
+    previousExpiry: Date | null;
+    newExpiry: Date;
+    extensionDays: number;
+  }): Promise<{ sent: boolean; error?: string }> {
+    const { email, name, previousExpiry, newExpiry, extensionDays } = params;
+    const body = `
+      <p style="color:#16803c"><strong>Your AVMS Matrimony registration has been extended by ${extensionDays} days.</strong></p>
+      <p>Thank you for your volunteer contribution.</p>
+      ${previousExpiry ? `<p><strong style="color:#800018">Previous expiry date:</strong> ${this.formatIstDate(previousExpiry)}</p>` : ''}
+      <p><strong style="color:#800018">New expiry date:</strong> ${this.formatIstDate(newExpiry)}</p>
+      <p>Your profile is active. You can sign in with your registered email address and password.</p>`;
+    return this.sendEmailDetailed(
+      email,
+      'AVMS Matrimony – Your Registration Has Been Extended by 180 Days',
+      this.validityEmailShell(name, body),
+      'Matrimony extension approved',
+    );
+  }
+
+  private formatIstDate(value: Date): string {
+    return new Date(value).toLocaleDateString('en-IN', {
+      day: '2-digit',
+      month: 'long',
+      year: 'numeric',
+      timeZone: 'Asia/Kolkata',
+    });
+  }
+
+  /** Like sendEmail, but returns why a send failed. */
+  private async sendEmailDetailed(
+    email: string,
+    subject: string,
+    html: string,
+    context: string,
+  ): Promise<{ sent: boolean; error?: string }> {
+    try {
+      const { data, error } = await this.resend.emails.send({
+        from:
+          process.env.RESEND_FROM_EMAIL || 'noreply@aaryavysyamahasabha.com',
+        to: [email],
+        subject,
+        html,
+      });
+      if (error) {
+        this.logger.error(`${context} email failed: ${error.message}`);
+        return { sent: false, error: error.message };
+      }
+      this.logger.log(`${context} email sent to ${email}. ID: ${data?.id}`);
+      return { sent: true };
+    } catch (error: unknown) {
+      const message = error instanceof Error ? error.message : String(error);
+      this.logger.error(`Failed to send ${context.toLowerCase()} email: ${message}`);
+      return { sent: false, error: message };
     }
   }
 
