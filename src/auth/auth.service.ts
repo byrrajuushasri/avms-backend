@@ -141,7 +141,16 @@ export class AuthService {
           : `Login failed: no Matrimony account for "${login.trim().slice(0, 100)}".`,
         ipAddress,
       );
-      throw new UnauthorizedException('Invalid email or password');
+      // Profiles registered without a password set it from the link in
+      // their approval email (or "Forgot password"). Only approved
+      // profiles are told so; others get the generic message.
+      const status = String(profile?.status || '');
+      const approved = status.trim().toLowerCase() === 'approved';
+      throw new UnauthorizedException(
+        profile && approved
+          ? 'Your password has not been set yet. Use the "Set your password" link in your approval email, or choose "Forgot password".'
+          : 'Invalid email or password',
+      );
     }
 
     const passwordValid = await bcrypt.compare(password, profile.password);

@@ -206,6 +206,9 @@ export class EmailService {
     matrimonialId: number;
     registrationDate: Date;
     expiryDate: Date;
+    /** Set when the profile has no password yet (older profiles). */
+    setPasswordUrl?: string | null;
+    setPasswordLinkDays?: number;
   }): Promise<boolean> {
     try {
       const {
@@ -215,7 +218,34 @@ export class EmailService {
         matrimonialId,
         registrationDate,
         expiryDate,
+        setPasswordUrl,
+        setPasswordLinkDays,
       } = params;
+
+      const signInHtml = setPasswordUrl
+        ? `
+            <p>
+              To sign in, first create your password using the button
+              below. After that, sign in with your registered email
+              address and this password.
+            </p>
+            <p style="margin:24px 0">
+              <a href="${this.escapeHtml(setPasswordUrl)}"
+                 style="background:#800018;color:#ffffff;padding:12px 22px;border-radius:6px;text-decoration:none;font-weight:bold;display:inline-block">
+                Set your password
+              </a>
+            </p>
+            <p style="font-size:13px;color:#666">
+              This link can be used once and works for
+              ${setPasswordLinkDays ?? 7} days. If it expires, use
+              "Forgot password" on the Matrimony login page.
+            </p>`
+        : `
+            <p>
+              You can now sign in with the email address and password you
+              provided during registration to view your profile and search
+              approved profiles.
+            </p>`;
 
       const formatDate = (date: Date): string =>
         new Date(date).toLocaleDateString('en-IN', {
@@ -243,11 +273,7 @@ export class EmailService {
               Congratulations! Your matrimony registration has been
               approved by the administrator.
             </p>
-            <p>
-              You can now sign in with the email address and password you
-              provided during registration to view your profile and search
-              approved profiles.
-            </p>
+            ${signInHtml}
 
             <h3 style="color:#800018">Registration Details</h3>
             <p><strong style="color:#800018">Name:</strong> ${this.escapeHtml(name)}</p>

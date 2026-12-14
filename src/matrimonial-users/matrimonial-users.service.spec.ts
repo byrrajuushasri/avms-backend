@@ -53,6 +53,14 @@ const createService = (
     ),
     save: jest.fn(async (profile: MatrimonialUser) => profile),
     remove: jest.fn(),
+    manager: {
+      getRepository: jest.fn(() => passwordTokenRepository),
+    },
+  };
+  const passwordTokenRepository = {
+    update: jest.fn().mockResolvedValue(undefined),
+    create: jest.fn((value: unknown) => value),
+    save: jest.fn(async (value: unknown) => value),
   };
   const interestRequestRepository = {
     create: jest.fn((request) => request),
@@ -92,6 +100,7 @@ const createService = (
   return {
     service,
     userRepository,
+    passwordTokenRepository,
     interestRequestRepository,
     emailService,
     activityLogsService,
@@ -793,5 +802,162 @@ describe('MatrimonialUsersService admin management', () => {
 
     expect(result.data).not.toHaveProperty('password');
     expect(result.data).toMatchObject({ occupation: 'Doctor' });
+  });
+});
+
+describe('MatrimonialUsersService biodata password', () => {
+  const details = {
+    full_name: 'No Password',
+    surname: 'Person',
+    mobile: '+919876500000',
+    email: 'nopass@example.com',
+    gender: 'Male',
+    date_of_birth: '1995-01-01',
+    occupation: 'Engineer',
+    gotram: 'Kasyapa',
+    location: 'Hyderabad',
+    father_name: 'Father Name',
+    marital_status: 'Never Married',
+    password: 'secret1',
+  };
+  const photo = { filename: 'profile.jpg' } as Express.Multer.File;
+
+  it('hashes the password at registration', async () => {
+    const { service, userRepository } = createService([]);
+    userRepository.save.mockImplementation(
+      async (user: MatrimonialUser) => ({ ...user, id: 30 }) as MatrimonialUser,
+    );
+
+    await service.register(details, photo);
+
+    const saved = userRepository.save.mock.calls[0][0] as MatrimonialUser;
+    expect(saved.password).toMatch(/^\$2[aby]\$/);
+    expect(saved.status).toBe('Pending');
+  });
+
+  it('still requires a password at registration', async () => {
+    const { service, userRepository } = createService([]);
+
+    await expect(
+      service.register({ ...details, password: '' }, photo),
+    ).rejects.toThrow(BadRequestException);
+    expect(userRepository.save).not.toHaveBeenCalled();
+  });
+
+  it('still requires Father Name at registration', async () => {
+    const { service, userRepository } = createService([]);
+
+    await expect(
+      service.register({ ...details, father_name: ' ' }, photo),
+    ).rejects.toThrow(BadRequestException);
+    expect(userRepository.save).not.toHaveBeenCalled();
+  });
+
+  it('emails a set-password link when approving a profile with no password', async () => {
+    const { service, emailService, passwordTokenRepository } = createService([
+      { ...maleProfile, status: 'Pending', password: null },
+    ]);
+
+    await service.approve(1);
+
+    expect(passwordTokenRepository.save).toHaveBeenCalledWith(
+      expect.objectContaining({ member_id: 'MAT-1', account_type: 'matrimonial' }),
+    );
+    const saved = passwordTokenRepository.save.mock.calls[0][0] as {
+      token_hash: string;
+      expires_at: Date;
+    };
+    expect(saved.token_hash).toMatch(/^[0-9a-f]{64}$/);
+    const days = (saved.expires_at.getTime() - Date.now()) / 86_400_000;
+    expect(days).toBeGreaterThan(6.9);
+    expect(days).toBeLessThanOrEqual(7);
+    const email = emailService.sendMatrimonyRegistrationEmail.mock.calls[0][0] as {
+      setPasswordUrl: string;
+    };
+    expect(email.setPasswordUrl).toMatch(/\/reset-password\?token=[0-9a-f]{64}$/);
+    // The stored hash is never the raw token sent by email.
+    expect(email.setPasswordUrl).not.toContain(saved.token_hash);
+  });
+
+  it('sends no set-password link when the profile already has a password', async () => {
+    const { service, emailService, passwordTokenRepository } = createService([
+      { ...femaleProfile, status: 'Pending' },
+    ]);
+
+    await service.approve(2);
+
+    expect(passwordTokenRepository.save).not.toHaveBeenCalled();
+    expect(emailService.sendMatrimonyRegistrationEmail).toHaveBeenCalledWith(
+      expect.objectContaining({ setPasswordUrl: null }),
+    );
+  });
+});
+
+describe('MatrimonialUsersService edit keeps required biodata', () => {
+  it('updates only the photo when Father Name and other required fields are sent blank', async () => {
+    const { service, userRepository } = createService([
+      { ...maleProfile, father_name: 'Stored Father', surname: 'Stored' },
+    ]);
+
+    await service.update(
+      1,
+      { father_name: '', full_name: ' ', surname: '', gender: '', mobile: '' },
+      { filename: 'new.jpg' } as Express.Multer.File,
+    );
+
+    expect(userRepository.save).toHaveBeenCalledWith(
+      expect.objectContaining({
+        father_name: 'Stored Father',
+        full_name: 'Male Person',
+        surname: 'Stored',
+        gender: 'Male',
+        mobile: '9876543211',
+        photo: 'matrimonial/0b1c2d3e-uuid.jpg',
+      }),
+    );
+  });
+
+  it('saves a photo update for a profile that has no Father Name stored', async () => {
+    const { service, userRepository } = createService([
+      { ...maleProfile, father_name: '' },
+    ]);
+
+    await expect(
+      service.update(1, { father_name: '' }, { filename: 'n.jpg' } as Express.Multer.File),
+    ).resolves.toMatchObject({ success: true });
+    expect(userRepository.save).toHaveBeenCalled();
+  });
+
+  it('changes Father Name when a new value is given', async () => {
+    const { service, userRepository } = createService([
+      { ...maleProfile, father_name: 'Old' },
+    ]);
+
+    await service.update(1, { father_name: '  New Father ' });
+
+    expect(userRepository.save).toHaveBeenCalledWith(
+      expect.objectContaining({ father_name: 'New Father' }),
+    );
+  });
+});
+
+describe('MatrimonialUsersService edit of a profile without an email', () => {
+  it('keeps the stored email when the form sends it blank', async () => {
+    const { service, userRepository } = createService([
+      { ...maleProfile, email: null },
+      { ...femaleProfile },
+    ]);
+
+    await service.update(1, { email: '  ', occupation: 'Farmer' });
+    await service.update(2, { email: '' });
+
+    expect(userRepository.save).toHaveBeenNthCalledWith(
+      1,
+      expect.objectContaining({ email: null, occupation: 'Farmer' }),
+    );
+    expect(userRepository.save).toHaveBeenNthCalledWith(
+      2,
+      expect.objectContaining({ email: 'female@example.com' }),
+    );
   });
 });

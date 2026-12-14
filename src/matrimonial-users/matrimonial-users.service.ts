@@ -9,9 +9,10 @@ import {
 
 import { InjectRepository } from '@nestjs/typeorm';
 
-import { In, MoreThan, Raw, Repository } from 'typeorm';
+import { In, IsNull, MoreThan, Raw, Repository } from 'typeorm';
 
 import * as bcrypt from 'bcrypt';
+import { createHash, randomBytes } from 'crypto';
 
 import { MatrimonialUser } from './entities/matrimonial-user.entity';
 import { MatrimonialInterestRequest } from './entities/matrimonial-interest-request.entity';
@@ -20,6 +21,7 @@ import { MatrimonialProfileView } from './entities/matrimonial-profile-view.enti
 import { EmailService } from '../email/email.service';
 import { StorageService } from '../storage/storage.service';
 import { ActivityLogsService } from '../activity-logs/activity-logs.service';
+import { PasswordResetToken } from '../auth/password-reset-token.entity';
 import type { ActivityLogContext } from '../activity-logs/activity-log.types';
 
 @Injectable()
@@ -634,6 +636,59 @@ export class MatrimonialUsersService {
 
   private static readonly EMAIL_PATTERN = /^[^\s@]+@[^\s@]+\.[^\s@]+$/;
 
+  /** How long the "set your password" link in the approval email works. */
+  private static readonly SET_PASSWORD_LINK_DAYS = 7;
+
+  /**
+   * Profiles without a password (older profiles created before Matrimony
+   * had its own login) get a one-time link to set it when approved. It uses the same token table and
+   * /reset-password page as "Forgot password", so sign-in is unchanged.
+   * Returns null if the link could not be created; approval still succeeds.
+   */
+  private async createSetPasswordUrl(
+    profile: MatrimonialUser,
+  ): Promise<string | null> {
+    try {
+      const tokens =
+        this.userRepository.manager.getRepository(PasswordResetToken);
+      const accountKey = `MAT-${profile.id}`;
+      const now = new Date();
+      const token = randomBytes(32).toString('hex');
+
+      await tokens.update(
+        { member_id: accountKey, used_at: IsNull() },
+        { used_at: now },
+      );
+      await tokens.save(
+        tokens.create({
+          token_hash: createHash('sha256').update(token).digest('hex'),
+          member_id: accountKey,
+          account_type: 'matrimonial',
+          expires_at: new Date(
+            now.getTime() +
+              MatrimonialUsersService.SET_PASSWORD_LINK_DAYS * 86_400_000,
+          ),
+          used_at: null,
+        }),
+      );
+
+      const url = new URL(
+        '/reset-password',
+        process.env.FRONTEND_URL || 'https://www.aaryavysyamahasabha.com',
+      );
+      url.searchParams.set('token', token);
+      return url.toString();
+    } catch (error) {
+      this.logger.warn(
+        `Could not create a set-password link for profile ${profile.id}: ${
+          error instanceof Error ? error.message : String(error)
+        }`,
+      );
+      return null;
+    }
+  }
+
+
   /** Case-insensitive lookup of a Matrimony account by email. */
   private findByEmail(email: string) {
     return this.userRepository.findOne({
@@ -1226,8 +1281,16 @@ export class MatrimonialUsersService {
       console.log('Matrimonial ID:', approvedUser.id);
 
       try {
+        const setPasswordUrl = approvedUser.password
+          ? null
+          : await this.createSetPasswordUrl(approvedUser);
+
         emailSent = await this.emailService.sendMatrimonyRegistrationEmail({
           email: registrationEmail,
+
+          setPasswordUrl,
+
+          setPasswordLinkDays: MatrimonialUsersService.SET_PASSWORD_LINK_DAYS,
 
           name: approvedUser.full_name || 'Member',
 
@@ -1554,20 +1617,30 @@ export class MatrimonialUsersService {
       throw new NotFoundException('Matrimonial member not found');
     }
 
+    // Fields that are mandatory at registration are never blanked by an
+    // edit: an empty value (for example from a photo-only update, or a
+    // form that does not show the field) keeps what is stored.
+    const keepIfBlank = (value: unknown, current: string | null) =>
+      (typeof value === 'string' ? value.trim() : '') || current;
+
     if (data?.full_name !== undefined) {
-      matrimonial.full_name = String(data.full_name).trim() || null;
+      matrimonial.full_name = keepIfBlank(
+        data.full_name,
+        matrimonial.full_name,
+      );
     }
     if (data?.surname !== undefined) {
-      matrimonial.surname = String(data.surname).trim() || null;
+      matrimonial.surname = keepIfBlank(data.surname, matrimonial.surname);
     }
     if (data?.mobile !== undefined) {
-      matrimonial.mobile = String(data.mobile).trim() || null;
+      matrimonial.mobile = keepIfBlank(data.mobile, matrimonial.mobile);
     }
-    if (data?.email !== undefined) {
-      const email = String(data.email).trim().toLowerCase();
-      if (!email) {
-        throw new BadRequestException('Email Address is required.');
-      }
+    // A blank email keeps the stored one (older profiles may have none),
+    // so the account's sign-in email is never erased by an edit.
+    const emailInput =
+      typeof data?.email === 'string' ? data.email.trim().toLowerCase() : '';
+    if (emailInput) {
+      const email = emailInput;
       if (!MatrimonialUsersService.EMAIL_PATTERN.test(email)) {
         throw new BadRequestException('Please enter a valid Email Address.');
       }
@@ -1580,10 +1653,13 @@ export class MatrimonialUsersService {
       matrimonial.email = email;
     }
     if (data?.gender !== undefined) {
-      matrimonial.gender = String(data.gender).trim() || null;
+      matrimonial.gender = keepIfBlank(data.gender, matrimonial.gender);
     }
     if (data?.date_of_birth !== undefined) {
-      matrimonial.date_of_birth = String(data.date_of_birth).trim() || null;
+      matrimonial.date_of_birth = keepIfBlank(
+        data.date_of_birth,
+        matrimonial.date_of_birth,
+      );
     }
     if (data?.occupation !== undefined) {
       matrimonial.occupation = String(data.occupation).trim() || null;
@@ -1607,15 +1683,15 @@ export class MatrimonialUsersService {
     // FATHER NAME
     // =======================================================
 
+    // Required when registering, but an edit (including a photo-only
+    // update) may leave it blank: the stored value is then kept.
     if (data?.father_name !== undefined) {
       const fatherName =
         typeof data.father_name === 'string' ? data.father_name.trim() : '';
 
-      if (!fatherName) {
-        throw new BadRequestException("Father's Name is required.");
+      if (fatherName) {
+        matrimonial.father_name = fatherName;
       }
-
-      matrimonial.father_name = fatherName;
     }
 
     // =======================================================
