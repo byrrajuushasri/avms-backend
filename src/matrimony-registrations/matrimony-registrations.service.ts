@@ -29,6 +29,8 @@ import {
   dueReminder,
   istDate,
   nextReminder,
+  reminderSchedule,
+  type ReminderStageEntry,
   stagesFrom,
 } from './validity';
 
@@ -58,6 +60,8 @@ export interface RegistrationRow {
   last_reminder_at: Date | null;
   last_reminder_type: ReminderType | null;
   next_reminder: { type: ReminderType; date: string } | null;
+  /** All six stages of the current expiry cycle, in order. */
+  reminder_schedule: ReminderStageEntry[];
 }
 
 export interface ApproveExtensionInput {
@@ -219,6 +223,7 @@ export class MatrimonyRegistrationsService {
         last_reminder_at: sent[0]?.sent_at ?? null,
         last_reminder_type: sent[0]?.reminder_type ?? null,
         next_reminder: expired ? null : nextReminder(expiry, cycleTypes, now),
+        reminder_schedule: reminderSchedule(expiry, own, now),
       } satisfies RegistrationRow;
     });
   }

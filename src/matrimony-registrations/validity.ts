@@ -99,6 +99,64 @@ export function stagesFrom(type: ReminderType): ReminderType[] {
   return order.slice(order.indexOf(type));
 }
 
+export type ReminderStageStatus =
+  'sent' | 'failed' | 'sending' | 'upcoming' | 'skipped' | 'missed';
+
+export interface ReminderStageEntry {
+  type: ReminderType;
+  /** IST date (YYYY-MM-DD) the reminder is due. */
+  date: string;
+  status: ReminderStageStatus;
+  sent_at: Date | null;
+}
+
+/**
+ * Every reminder stage of the current expiry cycle, in order:
+ * recorded ones with their delivery status; `skipped` when a later stage
+ * was sent instead (catch-up after a missed day); `missed` when the day
+ * passed without any email (for example while the daily job was off);
+ * `upcoming` otherwise.
+ */
+export function reminderSchedule(
+  expiry: Date | string,
+  records: ReadonlyArray<{
+    reminder_type: ReminderType;
+    expiry_date: string | Date;
+    status: string;
+    sent_at: Date | null;
+  }>,
+  now: Date = new Date(),
+): ReminderStageEntry[] {
+  const expiryIso = istDate(expiry);
+  const today = istDate(now);
+  const cycle = new Map(
+    records
+      .filter((r) => String(r.expiry_date).slice(0, 10) === expiryIso)
+      .map((r) => [r.reminder_type, r]),
+  );
+  const order: ReminderType[] = [
+    ...REMINDER_STAGES.map((s) => s.type),
+    'expired',
+  ];
+  return order.map((type, index) => {
+    const date = addDaysToIstDate(expiryIso, -REMINDER_DAYS[type]);
+    const record = cycle.get(type);
+    if (record) {
+      const status = ['sent', 'failed', 'sending'].includes(record.status)
+        ? (record.status as ReminderStageStatus)
+        : 'failed';
+      return { type, date, status, sent_at: record.sent_at ?? null };
+    }
+    const laterRecorded = order.slice(index + 1).some((t) => cycle.has(t));
+    const status: ReminderStageStatus = laterRecorded
+      ? 'skipped'
+      : date < today
+        ? 'missed'
+        : 'upcoming';
+    return { type, date, status, sent_at: null };
+  });
+}
+
 /**
  * Next reminder still to be sent for an expiry date, with the IST date it
  * is scheduled for. `sent` holds the types already recorded for this cycle.

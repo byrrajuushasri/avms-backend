@@ -6,6 +6,7 @@ import {
   istDate,
   nextReminder,
   stagesFrom,
+  reminderSchedule,
 } from './validity';
 
 describe('registration validity helpers', () => {
@@ -75,5 +76,61 @@ describe('MatrimonyExpiryScheduler', () => {
     process.env.MATRIMONY_EXPIRY_JOB = 'on';
     await scheduler.handleDailyRun();
     expect(service.runDaily).toHaveBeenCalledTimes(1);
+  });
+});
+
+describe('reminderSchedule', () => {
+  // Expires 30 Jan 2027 (IST); stages fall on 31 Dec, 15, 23, 27, 29 and 30 Jan.
+  const expiry = '2027-01-30T06:30:00.000Z';
+  const at = (iso: string) => new Date(`${iso}T06:30:00.000Z`);
+
+  it('lists all six stages with their dates, upcoming by default', () => {
+    const rows = reminderSchedule(expiry, [], at('2026-12-15'));
+    expect(rows.map((r) => [r.type, r.date, r.status])).toEqual([
+      ['30_days', '2026-12-31', 'upcoming'],
+      ['15_days', '2027-01-15', 'upcoming'],
+      ['7_days', '2027-01-23', 'upcoming'],
+      ['3_days', '2027-01-27', 'upcoming'],
+      ['1_day', '2027-01-29', 'upcoming'],
+      ['expired', '2027-01-30', 'upcoming'],
+    ]);
+  });
+
+  it('shows sent and failed records, skipped and missed stages', () => {
+    const sentAt = at('2027-01-16');
+    const rows = reminderSchedule(
+      expiry,
+      [
+        {
+          reminder_type: '15_days',
+          expiry_date: '2027-01-30',
+          status: 'sent',
+          sent_at: sentAt,
+        },
+        {
+          reminder_type: '7_days',
+          expiry_date: '2027-01-30',
+          status: 'failed',
+          sent_at: null,
+        },
+        // a reminder from an earlier cycle is ignored
+        {
+          reminder_type: '3_days',
+          expiry_date: '2026-10-01',
+          status: 'sent',
+          sent_at: at('2026-09-28'),
+        },
+      ],
+      at('2027-01-28'),
+    );
+    expect(rows.map((r) => [r.type, r.status])).toEqual([
+      ['30_days', 'skipped'],
+      ['15_days', 'sent'],
+      ['7_days', 'failed'],
+      ['3_days', 'missed'],
+      ['1_day', 'upcoming'],
+      ['expired', 'upcoming'],
+    ]);
+    expect(rows[1].sent_at).toBe(sentAt);
   });
 });
