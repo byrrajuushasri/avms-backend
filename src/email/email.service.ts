@@ -73,7 +73,7 @@ export class EmailService {
     memberId: string | null;
     matrimonialId: number;
   }): Promise<boolean> {
-    const { email, name, memberId, matrimonialId } = params;
+    const { email, name, matrimonialId } = params;
 
     return this.sendEmail(
       email,
@@ -84,7 +84,6 @@ export class EmailService {
           <p>Dear ${this.escapeHtml(name)},</p>
           <p>We have received your matrimonial registration. It is pending administrator approval. We will notify you when it has been reviewed.</p>
           <p>After approval, sign in with the email address and password you provided during registration to view your profile and search approved profiles.</p>
-          ${memberId ? `<p><strong>Membership ID:</strong> ${this.escapeHtml(memberId)}</p>` : ''}
           <p><strong>Matrimonial ID:</strong> ${matrimonialId}</p>
           ${this.policyHtml()}
           <p>Regards,<br /><strong>Telangana State Arya Vysya Mahasabha</strong></p>
@@ -227,7 +226,6 @@ export class EmailService {
       const {
         email,
         name,
-        memberId,
         matrimonialId,
         registrationDate,
         expiryDate,
@@ -291,7 +289,6 @@ export class EmailService {
 
             <h3 style="color:#800018">Registration Details</h3>
             <p><strong style="color:#800018">Name:</strong> ${this.escapeHtml(name)}</p>
-            ${memberId ? `<p><strong style="color:#800018">Membership ID:</strong> ${this.escapeHtml(memberId)}</p>` : ''}
             <p><strong style="color:#800018">Matrimonial ID:</strong> ${matrimonialId}</p>
             <p><strong style="color:#800018">Registration Date:</strong> ${formatDate(registrationDate)}</p>
             <p><strong style="color:#800018">Expiry Date:</strong> ${formatDate(expiryDate)}</p>
