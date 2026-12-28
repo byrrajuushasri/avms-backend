@@ -226,7 +226,6 @@ export class EmailService {
       const {
         email,
         name,
-        matrimonialId,
         registrationDate,
         expiryDate,
         setPasswordUrl,
@@ -289,7 +288,6 @@ export class EmailService {
 
             <h3 style="color:#800018">Registration Details</h3>
             <p><strong style="color:#800018">Name:</strong> ${this.escapeHtml(name)}</p>
-            <p><strong style="color:#800018">Matrimonial ID:</strong> ${matrimonialId}</p>
             <p><strong style="color:#800018">Registration Date:</strong> ${formatDate(registrationDate)}</p>
             <p><strong style="color:#800018">Expiry Date:</strong> ${formatDate(expiryDate)}</p>
             <p><strong style="color:#800018">Registration Type:</strong> FREE REGISTRATION</p>
@@ -325,9 +323,11 @@ export class EmailService {
   }
 
   /**
-   * "Profiles You May Like" cards for the approval email. Each button opens
-   * the Matrimony login and, after sign-in, that profile, where the member
-   * can send an interest request. Table layout so it works in Gmail/Outlook.
+   * "Profiles You May Like" for the approval email. One card per profile:
+   * initial badge, name and age, detail chips, and a button that opens the
+   * Matrimony login and then the search page with that profile first and
+   * highlighted (its Send Request button is there). No photos or IDs are
+   * shown. Table layout so it works in Gmail/Outlook.
    */
   private suggestionsHtml(suggestions: SuggestedProfile[]): string {
     if (!suggestions.length) return '';
@@ -338,48 +338,53 @@ export class EmailService {
     const loginTo = (path: string) =>
       `${site}/login?next=${encodeURIComponent(path)}`;
 
-    // One profile per line (like Facebook's "People you may know" emails):
-    // small details on the left, the button on the right. No photos.
-    const row = (profile: SuggestedProfile, isLast: boolean) => {
-      const title = [profile.firstName, profile.age ? `${profile.age} yrs` : '']
-        .filter(Boolean)
-        .join(', ');
-      const details = [profile.education, profile.occupation, profile.location]
-        .filter((line): line is string => Boolean(line && line.trim()))
-        .map((line) => this.escapeHtml(line))
-        .join(' &bull; ');
-      const border = isLast ? '' : 'border-bottom:1px solid #f0e2cc;';
+    const chip = (text: string) =>
+      `<span style="display:inline-block;margin:4px 4px 0 0;padding:3px 9px;border-radius:12px;background:#fbeee6;color:#6b2a35;font-size:12px;line-height:1.4">${this.escapeHtml(text)}</span>`;
+
+    const card = (profile: SuggestedProfile) => {
+      const initial = this.escapeHtml(
+        (profile.firstName || 'A').charAt(0).toUpperCase(),
+      );
+      const age = profile.age
+        ? `<span style="font-weight:normal;color:#a67816"> &middot; ${profile.age} yrs</span>`
+        : '';
+      const chips = [profile.education, profile.occupation, profile.location]
+        .filter((text): text is string => Boolean(text && text.trim()))
+        .map(chip)
+        .join('');
 
       return `
-        <tr>
-          <td valign="middle" style="padding:12px 8px 12px 14px;${border}">
-            <div style="font-size:15px;font-weight:bold;color:#800018">${this.escapeHtml(title)}</div>
-            <div style="font-size:12px;color:#a67816">ID: ${profile.id}</div>
-            ${details ? `<div style="font-size:13px;color:#555;line-height:1.4;margin-top:2px">${details}</div>` : ''}
-          </td>
-          <td valign="middle" align="right" width="120" style="padding:12px 14px 12px 4px;${border}">
-            <a href="${this.escapeHtml(loginTo(`/profile/${profile.id}`))}"
-               style="display:inline-block;background:#800018;color:#ffffff;padding:8px 12px;border-radius:18px;text-decoration:none;font-size:12px;font-weight:bold;white-space:nowrap;text-align:center;line-height:1.3">
-              View Profile<br />&#9829; Send Interest
-            </a>
-          </td>
-        </tr>`;
+        <tr><td style="padding:0 0 10px">
+          <table role="presentation" width="100%" cellpadding="0" cellspacing="0" style="border-collapse:separate;background:#ffffff;border:1px solid #ecd9c0;border-left:4px solid #c9a14a;border-radius:12px">
+            <tr>
+              <td width="52" valign="middle" style="padding:14px 0 14px 14px">
+                <div style="width:42px;height:42px;border-radius:21px;background:#800018;color:#ffe7a8;font-size:19px;font-weight:bold;line-height:42px;text-align:center">${initial}</div>
+              </td>
+              <td valign="middle" style="padding:14px 8px 14px 12px">
+                <div style="font-size:15px;font-weight:bold;color:#800018">${this.escapeHtml(profile.firstName)}${age}</div>
+                ${chips ? `<div>${chips}</div>` : ''}
+              </td>
+              <td width="118" valign="middle" align="right" style="padding:14px 14px 14px 4px">
+                <a href="${this.escapeHtml(loginTo(`/search?highlight=${profile.id}`))}"
+                   style="display:inline-block;background:#800018;color:#ffffff;padding:9px 12px;border-radius:20px;text-decoration:none;font-size:12px;font-weight:bold;white-space:nowrap;text-align:center;line-height:1.35">
+                  &#9829; Send Interest
+                </a>
+              </td>
+            </tr>
+          </table>
+        </td></tr>`;
     };
 
-    const rows = suggestions.map((profile, index) =>
-      row(profile, index === suggestions.length - 1),
-    );
-
     return `
-      <div style="margin:28px 0;padding:16px 10px;border-radius:16px;background:#fdf6ec">
-        <h3 style="margin:0 0 4px;text-align:center;color:#800018">&#128158; Profiles You May Like</h3>
-        <p style="margin:0 0 12px;text-align:center;font-size:13px;color:#666">
-          Sign in to view the full profile and send an interest request.
+      <div style="margin:28px 0;padding:18px 12px 14px;border-radius:16px;background:#fdf6ec;border:1px solid #f1e2c8">
+        <h3 style="margin:0 0 2px;text-align:center;color:#800018;font-size:19px">&#128158; Profiles You May Like</h3>
+        <p style="margin:0 0 14px;text-align:center;font-size:13px;color:#777">
+          Sign in and send an interest request to the profiles you like.
         </p>
-        <table role="presentation" width="100%" cellpadding="0" cellspacing="0" style="border-collapse:collapse;background:#ffffff;border:1px solid #ecd9c0;border-radius:12px">
-          ${rows.join('')}
+        <table role="presentation" width="100%" cellpadding="0" cellspacing="0" style="border-collapse:collapse">
+          ${suggestions.map(card).join('')}
         </table>
-        <p style="margin:16px 0 0;text-align:center">
+        <p style="margin:8px 0 0;text-align:center">
           <a href="${this.escapeHtml(loginTo('/search'))}"
              style="display:inline-block;background:#a67816;color:#ffffff;padding:11px 22px;border-radius:24px;text-decoration:none;font-weight:bold">
             See All Matching Profiles &rarr;
