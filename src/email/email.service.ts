@@ -1,6 +1,16 @@
 import { Injectable, Logger } from '@nestjs/common';
 import { Resend } from 'resend';
 
+/** A profile card in the approval email (no contact details). */
+export interface SuggestedProfile {
+  id: number;
+  firstName: string;
+  age: number | null;
+  education: string | null;
+  occupation: string | null;
+  location: string | null;
+}
+
 @Injectable()
 export class EmailService {
   private readonly logger = new Logger(EmailService.name);
@@ -210,6 +220,8 @@ export class EmailService {
     /** Set when the profile has no password yet (older profiles). */
     setPasswordUrl?: string | null;
     setPasswordLinkDays?: number;
+    /** Opposite-gender profiles shown as "Profiles You May Like". */
+    suggestions?: SuggestedProfile[];
   }): Promise<boolean> {
     try {
       const {
@@ -221,6 +233,7 @@ export class EmailService {
         expiryDate,
         setPasswordUrl,
         setPasswordLinkDays,
+        suggestions = [],
       } = params;
 
       const signInHtml = setPasswordUrl
@@ -285,7 +298,7 @@ export class EmailService {
             <p><strong style="color:#800018">Registration Type:</strong> FREE REGISTRATION</p>
             <p><strong style="color:#800018">Validity:</strong> 99 days</p>
 
-            ${this.policyHtml()}
+            ${this.suggestionsHtml(suggestions)}
 
             <p>Thank you for registering with us.</p>
 
@@ -312,6 +325,70 @@ export class EmailService {
       this.logger.error(`Failed to send matrimony approval email: ${message}`);
       return false;
     }
+  }
+
+  /**
+   * "Profiles You May Like" cards for the approval email. Each button opens
+   * the Matrimony login and, after sign-in, that profile, where the member
+   * can send an interest request. Table layout so it works in Gmail/Outlook.
+   */
+  private suggestionsHtml(suggestions: SuggestedProfile[]): string {
+    if (!suggestions.length) return '';
+
+    const site = (
+      process.env.FRONTEND_URL || 'https://www.aaryavysyamahasabha.com'
+    ).replace(/\/+$/, '');
+    const loginTo = (path: string) =>
+      `${site}/login?next=${encodeURIComponent(path)}`;
+
+    // One profile per line (like Facebook's "People you may know" emails):
+    // small details on the left, the button on the right. No photos.
+    const row = (profile: SuggestedProfile, isLast: boolean) => {
+      const title = [profile.firstName, profile.age ? `${profile.age} yrs` : '']
+        .filter(Boolean)
+        .join(', ');
+      const details = [profile.education, profile.occupation, profile.location]
+        .filter((line): line is string => Boolean(line && line.trim()))
+        .map((line) => this.escapeHtml(line))
+        .join(' &bull; ');
+      const border = isLast ? '' : 'border-bottom:1px solid #f0e2cc;';
+
+      return `
+        <tr>
+          <td valign="middle" style="padding:12px 8px 12px 14px;${border}">
+            <div style="font-size:15px;font-weight:bold;color:#800018">${this.escapeHtml(title)}</div>
+            <div style="font-size:12px;color:#a67816">ID: ${profile.id}</div>
+            ${details ? `<div style="font-size:13px;color:#555;line-height:1.4;margin-top:2px">${details}</div>` : ''}
+          </td>
+          <td valign="middle" align="right" width="120" style="padding:12px 14px 12px 4px;${border}">
+            <a href="${this.escapeHtml(loginTo(`/profile/${profile.id}`))}"
+               style="display:inline-block;background:#800018;color:#ffffff;padding:8px 12px;border-radius:18px;text-decoration:none;font-size:12px;font-weight:bold;white-space:nowrap;text-align:center;line-height:1.3">
+              View Profile<br />&#9829; Send Interest
+            </a>
+          </td>
+        </tr>`;
+    };
+
+    const rows = suggestions.map((profile, index) =>
+      row(profile, index === suggestions.length - 1),
+    );
+
+    return `
+      <div style="margin:28px 0;padding:16px 10px;border-radius:16px;background:#fdf6ec">
+        <h3 style="margin:0 0 4px;text-align:center;color:#800018">&#128158; Profiles You May Like</h3>
+        <p style="margin:0 0 12px;text-align:center;font-size:13px;color:#666">
+          Sign in to view the full profile and send an interest request.
+        </p>
+        <table role="presentation" width="100%" cellpadding="0" cellspacing="0" style="border-collapse:collapse;background:#ffffff;border:1px solid #ecd9c0;border-radius:12px">
+          ${rows.join('')}
+        </table>
+        <p style="margin:16px 0 0;text-align:center">
+          <a href="${this.escapeHtml(loginTo('/search'))}"
+             style="display:inline-block;background:#a67816;color:#ffffff;padding:11px 22px;border-radius:24px;text-decoration:none;font-weight:bold">
+            See All Matching Profiles &rarr;
+          </a>
+        </p>
+      </div>`;
   }
 
   // =========================================================

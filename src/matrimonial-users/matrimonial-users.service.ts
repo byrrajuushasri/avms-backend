@@ -18,7 +18,7 @@ import { MatrimonialUser } from './entities/matrimonial-user.entity';
 import { MatrimonialInterestRequest } from './entities/matrimonial-interest-request.entity';
 import { MatrimonialProfileView } from './entities/matrimonial-profile-view.entity';
 
-import { EmailService } from '../email/email.service';
+import { EmailService, type SuggestedProfile } from '../email/email.service';
 import { StorageService } from '../storage/storage.service';
 import { ActivityLogsService } from '../activity-logs/activity-logs.service';
 import { PasswordResetToken } from '../auth/password-reset-token.entity';
@@ -1312,8 +1312,12 @@ export class MatrimonialUsersService {
           ? null
           : await this.createSetPasswordUrl(approvedUser);
 
+        const suggestions = await this.findSuggestedProfiles(approvedUser);
+
         emailSent = await this.emailService.sendMatrimonyRegistrationEmail({
           email: registrationEmail,
+
+          suggestions,
 
           setPasswordUrl,
 
@@ -1394,6 +1398,81 @@ export class MatrimonialUsersService {
     return MatrimonialUsersService.ADMIN_ROLES.includes(
       String(user?.role || '').toLowerCase(),
     );
+  }
+
+  /** How many "Profiles You May Like" cards the approval email shows. */
+  private static readonly SUGGESTION_LIMIT = 6;
+
+  /**
+   * Profiles to suggest in the approval email: the same set a member sees
+   * in search (approved, not expired, opposite gender), closest in age
+   * first, then most recently approved. Never throws: on any error
+   * the email is sent without suggestions.
+   */
+  private async findSuggestedProfiles(
+    profile: MatrimonialUser,
+  ): Promise<SuggestedProfile[]> {
+    try {
+      const ownGender = this.normalizeGender(profile.gender);
+      if (!ownGender) return [];
+      const oppositeGender = ownGender === 'male' ? 'female' : 'male';
+      const ownAge = this.ageFrom(profile.date_of_birth);
+
+      const candidates = (await this.userRepository.find()).filter(
+        (candidate) =>
+          candidate.id !== profile.id &&
+          String(candidate.status || '')
+            .trim()
+            .toLowerCase() === 'approved' &&
+          !this.isPastExpiry(candidate) &&
+          this.normalizeGender(candidate.gender) === oppositeGender,
+      );
+
+      const ageGap = (candidate: MatrimonialUser) => {
+        const age = this.ageFrom(candidate.date_of_birth);
+        return ownAge === null || age === null ? 99 : Math.abs(age - ownAge);
+      };
+
+      candidates.sort(
+        (a, b) =>
+          ageGap(a) - ageGap(b) ||
+          new Date(b.approved_at || 0).getTime() -
+            new Date(a.approved_at || 0).getTime(),
+      );
+
+      return candidates
+        .slice(0, MatrimonialUsersService.SUGGESTION_LIMIT)
+        .map((candidate) => {
+          return {
+            id: candidate.id,
+            // First name only: emails can be forwarded.
+            firstName:
+              (candidate.full_name || '').trim().split(/\s+/)[0] || 'Member',
+            age: this.ageFrom(candidate.date_of_birth),
+            education: candidate.education || null,
+            occupation: candidate.occupation || null,
+            location: candidate.location || null,
+          };
+        });
+    } catch (error) {
+      this.logger.warn(
+        `Could not load suggested profiles: ${error instanceof Error ? error.message : String(error)}`,
+      );
+      return [];
+    }
+  }
+
+  private ageFrom(dateOfBirth?: string | null): number | null {
+    if (!dateOfBirth) return null;
+    const birth = new Date(dateOfBirth);
+    if (Number.isNaN(birth.getTime())) return null;
+    const now = new Date();
+    let age = now.getFullYear() - birth.getFullYear();
+    const monthGap = now.getMonth() - birth.getMonth();
+    if (monthGap < 0 || (monthGap === 0 && now.getDate() < birth.getDate())) {
+      age -= 1;
+    }
+    return age > 0 && age < 120 ? age : null;
   }
 
   private normalizeGender(gender?: string | null): 'male' | 'female' | undefined {
