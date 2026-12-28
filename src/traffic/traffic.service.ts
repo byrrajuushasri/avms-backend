@@ -35,6 +35,9 @@ const UTM_SOURCES: Record<string, string> = {
   poster: 'QR Poster',
   email: 'Email',
   sms: 'SMS',
+  // start_url of the installed PWA (avms-frontend src/app/manifest.ts).
+  app: 'Installed App',
+  pwa: 'Installed App',
 };
 
 /** Referrer domains, checked as "domain or subdomain of". */
