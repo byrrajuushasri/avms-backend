@@ -1,0 +1,266 @@
+import { Injectable, Logger } from '@nestjs/common';
+import { InjectRepository } from '@nestjs/typeorm';
+import { createHash } from 'crypto';
+import { MoreThanOrEqual, Repository } from 'typeorm';
+
+import { SiteVisit } from './site-visit.entity';
+
+export interface VisitInput {
+  kind?: unknown;
+  path?: unknown;
+  referrer?: unknown;
+  utm_source?: unknown;
+  utm_campaign?: unknown;
+}
+
+const text = (value: unknown, max: number): string | null => {
+  if (typeof value !== 'string') return null;
+  const trimmed = value.trim();
+  return trimmed ? trimmed.slice(0, max) : null;
+};
+
+/** utm_source values we recognise, mapped to a display name. */
+const UTM_SOURCES: Record<string, string> = {
+  instagram: 'Instagram',
+  ig: 'Instagram',
+  insta: 'Instagram',
+  whatsapp: 'WhatsApp',
+  wa: 'WhatsApp',
+  facebook: 'Facebook',
+  fb: 'Facebook',
+  google: 'Google',
+  youtube: 'YouTube',
+  yt: 'YouTube',
+  qr: 'QR Poster',
+  poster: 'QR Poster',
+  email: 'Email',
+  sms: 'SMS',
+};
+
+/** Referrer domains, checked as "domain or subdomain of". */
+const REFERRER_SOURCES: [RegExp, string][] = [
+  [/(^|\.)(mail\.google\.com|outlook\.live\.com)$/, 'Email'],
+  [/(^|\.)instagram\.com$/, 'Instagram'],
+  [/(^|\.)(facebook\.com|fb\.com|fb\.me)$/, 'Facebook'],
+  [/(^|\.)(whatsapp\.com|wa\.me)$/, 'WhatsApp'],
+  [/(^|\.)google\.[a-z.]+$/, 'Google'],
+  [/(^|\.)(bing\.com|yahoo\.com|duckduckgo\.com)$/, 'Other search'],
+  [/(^|\.)(youtube\.com|youtu\.be)$/, 'YouTube'],
+  [/(^|\.)(t\.co|twitter\.com|x\.com)$/, 'X (Twitter)'],
+];
+
+const OWN_SITE = /(^|\.)aaryavysyamahasabha\.com$/;
+
+@Injectable()
+export class TrafficService {
+  private readonly logger = new Logger(TrafficService.name);
+
+  /** Simple per-IP limit so the public endpoint cannot be flooded. */
+  private readonly recent = new Map<string, number[]>();
+  private static readonly LIMIT_PER_MINUTE = 30;
+
+  constructor(
+    @InjectRepository(SiteVisit)
+    private readonly visitRepository: Repository<SiteVisit>,
+  ) {}
+
+  /**
+   * Decides where a visit came from. Order: a utm_source in the link,
+   * then the in-app browser (Instagram/Facebook add their name to the
+   * user agent), then the referring website. WhatsApp sends no referrer,
+   * so a visit with nothing at all is "Direct / WhatsApp".
+   */
+  classify(input: {
+    utmSource: string | null;
+    referrerHost: string | null;
+    userAgent: string;
+  }): string {
+    const utm = input.utmSource?.toLowerCase();
+    if (utm) {
+      return UTM_SOURCES[utm] || utm.charAt(0).toUpperCase() + utm.slice(1);
+    }
+    if (/Instagram/i.test(input.userAgent)) return 'Instagram';
+    if (/FBAN|FBAV|FB_IAB|FBIOS/i.test(input.userAgent)) return 'Facebook';
+    if (/WhatsApp/i.test(input.userAgent)) return 'WhatsApp';
+
+    const host = input.referrerHost;
+    if (host) {
+      if (OWN_SITE.test(host)) return 'Direct / WhatsApp';
+      const match = REFERRER_SOURCES.find(([pattern]) => pattern.test(host));
+      return match ? match[1] : 'Other website';
+    }
+    return 'Direct / WhatsApp';
+  }
+
+  private device(userAgent: string): string {
+    if (/iPad|Tablet/i.test(userAgent)) return 'tablet';
+    if (/Mobi|Android|iPhone/i.test(userAgent)) return 'mobile';
+    return 'desktop';
+  }
+
+  private maskIp(ip: string): string {
+    if (ip.includes('.')) {
+      const parts = ip.replace(/^::ffff:/, '').split('.');
+      if (parts.length === 4) return `${parts.slice(0, 3).join('.')}.x`;
+    }
+    // IPv6: keep the first four groups.
+    return `${ip.split(':').slice(0, 4).join(':')}:x`;
+  }
+
+  private allowed(ipHash: string): boolean {
+    const now = Date.now();
+    const times = (this.recent.get(ipHash) || []).filter(
+      (time) => now - time < 60_000,
+    );
+    if (times.length >= TrafficService.LIMIT_PER_MINUTE) return false;
+    times.push(now);
+    this.recent.set(ipHash, times);
+    if (this.recent.size > 5000) this.recent.clear();
+    return true;
+  }
+
+  async record(input: VisitInput, ip: string, userAgent: string) {
+    const kind = input.kind === 'register' ? 'register' : 'landing';
+    const path = text(input.path, 255) || '/';
+
+    let referrerHost: string | null = null;
+    const referrer = text(input.referrer, 500);
+    if (referrer) {
+      try {
+        referrerHost = new URL(referrer).hostname.toLowerCase().slice(0, 120);
+      } catch {
+        referrerHost = null;
+      }
+    }
+
+    const utmSource = text(input.utm_source, 60);
+    const ipHash = ip ? createHash('sha256').update(ip).digest('hex') : null;
+    if (ipHash && !this.allowed(ipHash)) return { recorded: false };
+
+    try {
+      await this.visitRepository.insert({
+        kind,
+        source: this.classify({ utmSource, referrerHost, userAgent }),
+        path,
+        referrer_host: referrerHost,
+        utm_source: utmSource,
+        utm_campaign: text(input.utm_campaign, 100),
+        device: this.device(userAgent),
+        ip_masked: ip ? this.maskIp(ip) : null,
+        ip_hash: ipHash,
+      });
+      return { recorded: true };
+    } catch (error) {
+      // Table not created yet, or a database problem: never break the site.
+      this.logger.warn(
+        `Visit not recorded: ${error instanceof Error ? error.message : String(error)}`,
+      );
+      return { recorded: false };
+    }
+  }
+
+  /** Admin summary for the last `days` days (1-365). */
+  async summary(days: number) {
+    const period = Math.min(Math.max(Math.round(days) || 30, 1), 365);
+    const since = new Date(Date.now() - period * 24 * 60 * 60 * 1000);
+
+    try {
+      const [bySource, byDay, uniqueRow, recent] = await Promise.all([
+        this.visitRepository
+          .createQueryBuilder('v')
+          .select('v.source', 'source')
+          .addSelect("SUM(v.kind = 'landing')", 'visits')
+          .addSelect("SUM(v.kind = 'register')", 'register_visits')
+          .addSelect('COUNT(DISTINCT v.ip_hash)', 'visitors')
+          .where('v.created_at >= :since', { since })
+          .groupBy('v.source')
+          .getRawMany<{
+            source: string;
+            visits: string | number | null;
+            register_visits: string | number | null;
+            visitors: string | number;
+          }>(),
+        this.visitRepository
+          .createQueryBuilder('v')
+          // Formatted in SQL so the driver does not shift the day by timezone.
+          .select("DATE_FORMAT(v.created_at, '%Y-%m-%d')", 'date')
+          .addSelect("SUM(v.kind = 'landing')", 'visits')
+          .addSelect("SUM(v.kind = 'register')", 'register_visits')
+          .where('v.created_at >= :since', { since })
+          .groupBy("DATE_FORMAT(v.created_at, '%Y-%m-%d')")
+          .orderBy('date', 'ASC')
+          .getRawMany<{
+            date: string;
+            visits: string | number | null;
+            register_visits: string | number | null;
+          }>(),
+        this.visitRepository
+          .createQueryBuilder('v')
+          .select('COUNT(DISTINCT v.ip_hash)', 'count')
+          .where('v.created_at >= :since', { since })
+          .getRawOne<{ count: string | number }>(),
+        this.visitRepository.find({
+          where: { created_at: MoreThanOrEqual(since) },
+          order: { created_at: 'DESC' },
+          take: 50,
+          // ip_hash is internal (unique counts) and never sent to the browser.
+          select: {
+            id: true,
+            kind: true,
+            source: true,
+            path: true,
+            referrer_host: true,
+            utm_campaign: true,
+            device: true,
+            ip_masked: true,
+            created_at: true,
+          },
+        }),
+      ]);
+
+      const sources = bySource
+        .map((row) => ({
+          source: row.source,
+          visits: Number(row.visits ?? 0),
+          register_visits: Number(row.register_visits ?? 0),
+          visitors: Number(row.visitors ?? 0),
+        }))
+        .sort(
+          (a, b) =>
+            b.visits + b.register_visits - (a.visits + a.register_visits),
+        );
+
+      return {
+        tracked: true,
+        days: period,
+        totals: {
+          visits: sources.reduce((sum, row) => sum + row.visits, 0),
+          register_visits: sources.reduce(
+            (sum, row) => sum + row.register_visits,
+            0,
+          ),
+          visitors: Number(uniqueRow?.count ?? 0),
+        },
+        sources,
+        by_day: byDay.map((row) => ({
+          date: String(row.date).slice(0, 10),
+          visits: Number(row.visits ?? 0),
+          register_visits: Number(row.register_visits ?? 0),
+        })),
+        recent,
+      };
+    } catch (error) {
+      this.logger.warn(
+        `Traffic analytics unavailable: ${error instanceof Error ? error.message : String(error)}`,
+      );
+      return {
+        tracked: false,
+        days: period,
+        totals: { visits: 0, register_visits: 0, visitors: 0 },
+        sources: [],
+        by_day: [],
+        recent: [],
+      };
+    }
+  }
+}

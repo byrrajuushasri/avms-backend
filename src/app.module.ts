@@ -19,6 +19,7 @@ import { EmailModule } from './email/email.module';
 import { ContactMessagesModule } from './contact-messages/contact-messages.module';
 import { StorageModule } from './storage/storage.module';
 import { ActivityLogsModule } from './activity-logs/activity-logs.module';
+import { TrafficModule } from './traffic/traffic.module';
 import { MatrimonyRegistrationsModule } from './matrimony-registrations/matrimony-registrations.module';
 
 @Module({
@@ -60,6 +61,7 @@ import { MatrimonyRegistrationsModule } from './matrimony-registrations/matrimon
     ContactMessagesModule,
     StorageModule,
     ActivityLogsModule,
+    TrafficModule,
     MatrimonyRegistrationsModule,
   ],
 })
