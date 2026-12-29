@@ -43,6 +43,7 @@ export class TrafficController {
       body && typeof body === 'object' ? body : {},
       clientIp(request),
       String(request.headers['user-agent'] || '').slice(0, 500),
+      String(request.headers.authorization || ''),
     );
   }
 
@@ -77,7 +78,14 @@ export class TrafficController {
     @Query('limit', new DefaultValuePipe(50), ParseIntPipe) limit: number,
     @Query('kind') kind?: string,
     @Query('source') source?: string,
+    @Query('members') members?: string,
   ) {
-    return this.trafficService.recentVisits({ page, limit, kind, source });
+    return this.trafficService.recentVisits({
+      page,
+      limit,
+      kind,
+      source,
+      membersOnly: members === '1',
+    });
   }
 }

@@ -11,7 +11,15 @@ export class SiteVisit {
   @PrimaryGeneratedColumn()
   id: number;
 
-  /** 'landing' (first page of a session) or 'register' (registration page). */
+  /**
+   * 'landing' (first page of a session), 'register' (registration page)
+   * or 'login' (a member logged in during the session).
+   *
+   * The table also has a nullable matrimonial_id column (the logged-in
+   * member, 20261229_site_visits_member.sql). It is not mapped here on
+   * purpose: TrafficService reads and writes it with plain SQL, so the
+   * site keeps working on a database where that migration has not run.
+   */
   @Column({ type: 'varchar', length: 20 })
   kind: string;
 

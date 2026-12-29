@@ -1,4 +1,5 @@
 import { Injectable, Logger } from '@nestjs/common';
+import { JwtService } from '@nestjs/jwt';
 import { InjectRepository } from '@nestjs/typeorm';
 import { createHash } from 'crypto';
 import { MoreThanOrEqual, Repository } from 'typeorm';
@@ -65,7 +66,52 @@ export class TrafficService {
   constructor(
     @InjectRepository(SiteVisit)
     private readonly visitRepository: Repository<SiteVisit>,
+    private readonly jwtService: JwtService,
   ) {}
+
+  /**
+   * Whether site_visits has the matrimonial_id column
+   * (20261229_site_visits_member.sql). Checked once, and again every
+   * 10 minutes while missing, so the site works before and after the
+   * migration without a restart.
+   */
+  private memberColumn: { exists: boolean; checkedAt: number } | null = null;
+
+  private async hasMemberColumn(): Promise<boolean> {
+    const cached = this.memberColumn;
+    if (cached && (cached.exists || Date.now() - cached.checkedAt < 600_000)) {
+      return cached.exists;
+    }
+    let exists = false;
+    try {
+      const rows: unknown[] = await this.visitRepository.query(
+        "SELECT 1 FROM information_schema.COLUMNS WHERE TABLE_SCHEMA = DATABASE() AND TABLE_NAME = 'site_visits' AND COLUMN_NAME = 'matrimonial_id' LIMIT 1",
+      );
+      exists = rows.length > 0;
+    } catch {
+      exists = false;
+    }
+    this.memberColumn = { exists, checkedAt: Date.now() };
+    return exists;
+  }
+
+  /** The matrimony member id from a valid "Bearer" token, else null. */
+  private memberIdFromToken(authorization: string): number | null {
+    const token = /^Bearer\s+(.+)$/i.exec(authorization.trim())?.[1];
+    const secret = process.env.JWT_SECRET;
+    if (!token || !secret) return null;
+    try {
+      const payload = this.jwtService.verify<Record<string, unknown>>(token, {
+        secret,
+      });
+      if (payload?.account_type !== 'matrimonial') return null;
+      const id = Number(payload.matrimonial_id ?? payload.id ?? payload.sub);
+      return Number.isInteger(id) && id > 0 ? id : null;
+    } catch {
+      // Expired or invalid: count the visit as a guest.
+      return null;
+    }
+  }
 
   /**
    * Decides where a visit came from. Order: a utm_source in the link,
@@ -122,8 +168,19 @@ export class TrafficService {
     return true;
   }
 
-  async record(input: VisitInput, ip: string, userAgent: string) {
-    const kind = input.kind === 'register' ? 'register' : 'landing';
+  async record(
+    input: VisitInput,
+    ip: string,
+    userAgent: string,
+    authorization = '',
+  ) {
+    const kind =
+      input.kind === 'register' || input.kind === 'login'
+        ? input.kind
+        : 'landing';
+    const memberId = this.memberIdFromToken(authorization);
+    // A "login" row only means something with a known member.
+    if (kind === 'login' && !memberId) return { recorded: false };
     const path = text(input.path, 255) || '/';
 
     let referrerHost: string | null = null;
@@ -141,7 +198,7 @@ export class TrafficService {
     if (ipHash && !this.allowed(ipHash)) return { recorded: false };
 
     try {
-      await this.visitRepository.insert({
+      const result = await this.visitRepository.insert({
         kind,
         source: this.classify({ utmSource, referrerHost, userAgent }),
         path,
@@ -152,6 +209,13 @@ export class TrafficService {
         ip_masked: ip ? this.maskIp(ip) : null,
         ip_hash: ipHash,
       });
+      const visitId = Number(result.identifiers[0]?.id);
+      if (memberId && visitId && (await this.hasMemberColumn())) {
+        await this.visitRepository.query(
+          'UPDATE site_visits SET matrimonial_id = ? WHERE id = ?',
+          [memberId, visitId],
+        );
+      }
       return { recorded: true };
     } catch (error) {
       // Table not created yet, or a database problem: never break the site.
@@ -163,20 +227,71 @@ export class TrafficService {
   }
 
   /**
+   * Adds the visiting member (id, name, mobile, email) to each visit,
+   * read from the matrimonial table; null for guests.
+   */
+  private async withMembers(items: SiteVisit[], hasMembers: boolean) {
+    type Member = {
+      id: number;
+      name: string | null;
+      mobile: string | null;
+      email: string | null;
+    };
+    const byVisit = new Map<number, Member>();
+    if (hasMembers && items.length) {
+      try {
+        const rows: {
+          visit_id: number | string;
+          id: number | string;
+          full_name: string | null;
+          mobile: string | null;
+          email: string | null;
+        }[] = await this.visitRepository.query(
+          `SELECT v.id AS visit_id, m.id, m.full_name, m.mobile, m.email
+             FROM site_visits v
+             JOIN matrimonial m ON m.id = v.matrimonial_id
+            WHERE v.id IN (${items.map(() => '?').join(',')})`,
+          items.map((visit) => visit.id),
+        );
+        for (const row of rows) {
+          byVisit.set(Number(row.visit_id), {
+            id: Number(row.id),
+            name: row.full_name?.trim() || null,
+            mobile: row.mobile?.trim() || null,
+            email: row.email?.trim() || null,
+          });
+        }
+      } catch (error) {
+        this.logger.warn(
+          `Visit members unavailable: ${error instanceof Error ? error.message : String(error)}`,
+        );
+      }
+    }
+    return items.map((visit) => ({
+      ...visit,
+      member: byVisit.get(visit.id) ?? null,
+    }));
+  }
+
+  /**
    * Admin "Latest visits" page: newest visits first, paged, optionally
-   * filtered by page kind (landing / register) and source, plus today's
-   * (India time) and last-hour counts.
+   * filtered by page kind (landing / register / login), source and
+   * "members only", plus today's (India time) and last-hour counts.
+   * Visits by a logged-in member carry their name, mobile and email.
    */
   async recentVisits(options: {
     page?: number;
     limit?: number;
     kind?: string;
     source?: string;
+    membersOnly?: boolean;
   }) {
     const limit = Math.min(Math.max(Math.round(options.limit || 50), 10), 200);
     const page = Math.max(Math.round(options.page || 1), 1);
     const kind =
-      options.kind === 'landing' || options.kind === 'register'
+      options.kind === 'landing' ||
+      options.kind === 'register' ||
+      options.kind === 'login'
         ? options.kind
         : undefined;
     const source = options.source?.trim().slice(0, 40) || undefined;
@@ -221,6 +336,13 @@ export class TrafficService {
         .take(limit);
       if (kind) listQuery.andWhere('v.kind = :kind', { kind });
       if (source) listQuery.andWhere('v.source = :source', { source });
+      const hasMembers = await this.hasMemberColumn();
+      if (options.membersOnly) {
+        // Before the migration no visit has a member.
+        listQuery.andWhere(
+          hasMembers ? 'v.matrimonial_id IS NOT NULL' : '1 = 0',
+        );
+      }
 
       const [[items, total], todayRow, lastHourRow, sourceRows] =
         await Promise.all([
@@ -240,6 +362,7 @@ export class TrafficService {
             .createQueryBuilder('v')
             .select('COUNT(*)', 'count')
             .where('v.created_at >= :hourAgo', { hourAgo })
+            .andWhere("v.kind <> 'login'")
             .getRawOne<{ count: string | number | null }>(),
           this.visitRepository
             .createQueryBuilder('v')
@@ -253,7 +376,7 @@ export class TrafficService {
         page,
         limit,
         total,
-        items,
+        items: await this.withMembers(items, hasMembers),
         today: {
           visits: Number(todayRow?.visits ?? 0),
           register_visits: Number(todayRow?.register_visits ?? 0),
