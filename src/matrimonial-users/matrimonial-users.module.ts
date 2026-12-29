@@ -14,6 +14,7 @@ import { EmailModule } from '../email/email.module';
 import { ActivityLogsModule } from '../activity-logs/activity-logs.module';
 import { AuthModule } from '../auth/auth.module';
 import { StorageModule } from '../storage/storage.module';
+import { PushModule } from '../push/push.module';
 import { JwtAuthGuard } from '../auth/jwt-auth.guard';
 import { RolesGuard } from '../auth/roles.guard';
 
@@ -30,6 +31,7 @@ import { RolesGuard } from '../auth/roles.guard';
     ActivityLogsModule,
     AuthModule,
     StorageModule,
+    PushModule,
   ],
 
   controllers: [MatrimonialUsersController],

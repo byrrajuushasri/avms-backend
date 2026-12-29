@@ -6,6 +6,7 @@ import {
   ConflictException,
   HttpException,
   Logger,
+  Optional,
 } from '@nestjs/common';
 
 import { InjectRepository } from '@nestjs/typeorm';
@@ -20,6 +21,7 @@ import { MatrimonialInterestRequest } from './entities/matrimonial-interest-requ
 import { MatrimonialProfileView } from './entities/matrimonial-profile-view.entity';
 
 import { EmailService, type SuggestedProfile } from '../email/email.service';
+import { PushService } from '../push/push.service';
 import { StorageService } from '../storage/storage.service';
 import { ActivityLogsService } from '../activity-logs/activity-logs.service';
 import { PasswordResetToken } from '../auth/password-reset-token.entity';
@@ -43,6 +45,10 @@ export class MatrimonialUsersService {
 
     @InjectRepository(MatrimonialProfileView)
     private readonly profileViewRepository: Repository<MatrimonialProfileView>,
+
+    // Optional so the service also works (and is tested) without push.
+    @Optional()
+    private readonly pushService?: PushService,
   ) {}
 
   /**
@@ -438,6 +444,14 @@ export class MatrimonialUsersService {
       ipAddress,
     );
 
+    // Phone notification for the recipient (does not wait, never fails the request).
+    void this.pushService?.sendToMember(recipient.id, {
+      title: '💌 New interest request',
+      body: `${sender.full_name || 'A member'} sent you an interest request. Tap to view.`,
+      url: '/notifications',
+      tag: `request-${savedRequest.id}`,
+    });
+
     return {
       message: 'Interest request sent successfully.',
       request: savedRequest,
@@ -659,6 +673,14 @@ export class MatrimonialUsersService {
         `Accepted the interest request from profile #${request.sender_profile_id}.`,
         ipAddress,
       );
+
+      // Phone notification for the requester (does not wait, never fails).
+      void this.pushService?.sendToMember(request.sender_profile_id, {
+        title: '✅ Request accepted',
+        body: `${recipient.full_name || 'A member'} accepted your interest request. You can now see their details.`,
+        url: `/profile/${recipient.id}`,
+        tag: `accepted-${request.id}`,
+      });
 
       try {
         const requester = await this.userRepository.findOne({
