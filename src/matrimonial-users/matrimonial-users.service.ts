@@ -4,6 +4,7 @@ import {
   NotFoundException,
   ForbiddenException,
   ConflictException,
+  HttpException,
   Logger,
 } from '@nestjs/common';
 
@@ -232,8 +233,94 @@ export class MatrimonialUsersService {
    * URL through GET /storage/image.
    */
   private async uploadPhoto(photo: Express.Multer.File): Promise<string> {
-    const { key } = await this.storageService.uploadImage(photo, 'matrimonial');
-    return key;
+    try {
+      const { key } = await this.storageService.uploadImage(photo, 'matrimonial');
+      return key;
+    } catch (error) {
+      if (error instanceof BadRequestException) throw error;
+      this.logger.error('Matrimonial photo upload failed', error as Error);
+      throw new BadRequestException(
+        'Photo upload failed. Please try again with a smaller JPG or PNG photo, or save without changing the photo.',
+      );
+    }
+  }
+
+  /** Readable names for profile columns, used in save error messages. */
+  private static readonly FIELD_LABELS: Record<string, string> = {
+    full_name: 'Full name',
+    surname: 'Surname',
+    mobile: 'Mobile number',
+    email: 'Email',
+    gender: 'Gender',
+    date_of_birth: 'Date of birth',
+    occupation: 'Occupation',
+    gotram: 'Gotram',
+    location: 'Location',
+    profile_category: 'Profile category',
+    marital_status: 'Marital status',
+    number_of_children: 'Number of children',
+    physical_status: 'Physical status',
+    family_status: 'Family status',
+    father_name: "Father's name",
+    mother_name: "Mother's name",
+    father_gotram: "Father's gotram",
+    mother_gotram: "Mother's gotram",
+    grandmother_gotram: "Grandmother's gotram",
+    nakshatram: 'Nakshatram',
+    padham: 'Padham',
+    rasi: 'Rasi',
+    color: 'Complexion',
+    height: 'Height',
+    education: 'Education',
+    annual_income: 'Annual income',
+    father_occupation: "Father's occupation",
+    mother_occupation: "Mother's occupation",
+    preference_name: 'Area volunteer name',
+    preference_phone: 'Area volunteer phone',
+    preference_area: 'Area volunteer position / area',
+  };
+
+  /**
+   * Turns a database error on saving a profile into a message the admin
+   * can act on (instead of "Internal server error"). Returns null when the
+   * error is not one of the known input problems.
+   */
+  private friendlySaveError(error: unknown): HttpException | null {
+    const driverError = (error as { driverError?: unknown })?.driverError ?? error;
+    const { errno, sqlMessage } = (driverError ?? {}) as {
+      errno?: number;
+      sqlMessage?: string;
+    };
+    // MySQL: "for column 'height'"; MariaDB: "for column `db`.`table`.`height`".
+    const column = /column\s+(?:`[^`]*`\.)*[`']([^`']+)[`']/i.exec(
+      sqlMessage || '',
+    )?.[1];
+    const label = column
+      ? MatrimonialUsersService.FIELD_LABELS[column] || column
+      : 'One of the fields';
+    const length = column
+      ? this.userRepository.metadata.findColumnWithDatabaseName(column)?.length
+      : undefined;
+
+    switch (errno) {
+      case 1406: // ER_DATA_TOO_LONG
+        return new BadRequestException(
+          `${label} is too long${length ? ` (maximum ${length} characters)` : ''}. Please shorten it and save again.`,
+        );
+      case 1292: // ER_TRUNCATED_WRONG_VALUE (e.g. a bad date)
+      case 1366: // ER_TRUNCATED_WRONG_VALUE_FOR_FIELD (e.g. text in a number)
+        return new BadRequestException(
+          `${label} has an invalid value. Please correct it and save again.`,
+        );
+      case 1048: // ER_BAD_NULL_ERROR
+        return new BadRequestException(`${label} is required.`);
+      case 1062: // ER_DUP_ENTRY
+        return new ConflictException(
+          'Another matrimonial profile already uses this value (email or membership ID).',
+        );
+      default:
+        return null;
+    }
   }
 
   private async findRequestProfileSummary(profileId: number) {
@@ -2144,7 +2231,7 @@ export class MatrimonialUsersService {
 
       console.error('==========================================');
 
-      throw error;
+      throw this.friendlySaveError(error) ?? error;
     }
   }
 
