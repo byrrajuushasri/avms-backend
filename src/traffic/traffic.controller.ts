@@ -60,4 +60,24 @@ export class TrafficController {
   summary(@Query('days', new DefaultValuePipe(30), ParseIntPipe) days: number) {
     return this.trafficService.summary(days);
   }
+
+  /** Admin "Latest visits" page (paged, filterable). */
+  @Get('recent')
+  @UseGuards(JwtAuthGuard, RolesGuard)
+  @Roles(
+    'admin',
+    'super_admin',
+    'state_admin',
+    'district_admin',
+    'mandal_admin',
+    'sangam_admin',
+  )
+  recent(
+    @Query('page', new DefaultValuePipe(1), ParseIntPipe) page: number,
+    @Query('limit', new DefaultValuePipe(50), ParseIntPipe) limit: number,
+    @Query('kind') kind?: string,
+    @Query('source') source?: string,
+  ) {
+    return this.trafficService.recentVisits({ page, limit, kind, source });
+  }
 }

@@ -162,6 +162,117 @@ export class TrafficService {
     }
   }
 
+  /**
+   * Admin "Latest visits" page: newest visits first, paged, optionally
+   * filtered by page kind (landing / register) and source, plus today's
+   * (India time) and last-hour counts.
+   */
+  async recentVisits(options: {
+    page?: number;
+    limit?: number;
+    kind?: string;
+    source?: string;
+  }) {
+    const limit = Math.min(Math.max(Math.round(options.limit || 50), 10), 200);
+    const page = Math.max(Math.round(options.page || 1), 1);
+    const kind =
+      options.kind === 'landing' || options.kind === 'register'
+        ? options.kind
+        : undefined;
+    const source = options.source?.trim().slice(0, 40) || undefined;
+
+    // Midnight in India (UTC+5:30), as a real instant.
+    const IST_OFFSET_MS = 330 * 60 * 1000;
+    const nowIst = new Date(Date.now() + IST_OFFSET_MS);
+    nowIst.setUTCHours(0, 0, 0, 0);
+    const todayStart = new Date(nowIst.getTime() - IST_OFFSET_MS);
+    const hourAgo = new Date(Date.now() - 60 * 60 * 1000);
+    const sourcesSince = new Date(Date.now() - 90 * 24 * 60 * 60 * 1000);
+
+    const empty = {
+      tracked: false,
+      page,
+      limit,
+      total: 0,
+      items: [],
+      today: { visits: 0, register_visits: 0, visitors: 0 },
+      last_hour: 0,
+      sources: [] as string[],
+    };
+
+    try {
+      const listQuery = this.visitRepository
+        .createQueryBuilder('v')
+        // ip_hash is internal (unique counts) and never sent to the browser.
+        .select([
+          'v.id',
+          'v.kind',
+          'v.source',
+          'v.path',
+          'v.referrer_host',
+          'v.utm_campaign',
+          'v.device',
+          'v.ip_masked',
+          'v.created_at',
+        ])
+        .orderBy('v.created_at', 'DESC')
+        .addOrderBy('v.id', 'DESC')
+        .skip((page - 1) * limit)
+        .take(limit);
+      if (kind) listQuery.andWhere('v.kind = :kind', { kind });
+      if (source) listQuery.andWhere('v.source = :source', { source });
+
+      const [[items, total], todayRow, lastHourRow, sourceRows] =
+        await Promise.all([
+          listQuery.getManyAndCount(),
+          this.visitRepository
+            .createQueryBuilder('v')
+            .select("SUM(v.kind = 'landing')", 'visits')
+            .addSelect("SUM(v.kind = 'register')", 'register_visits')
+            .addSelect('COUNT(DISTINCT v.ip_hash)', 'visitors')
+            .where('v.created_at >= :todayStart', { todayStart })
+            .getRawOne<{
+              visits: string | number | null;
+              register_visits: string | number | null;
+              visitors: string | number | null;
+            }>(),
+          this.visitRepository
+            .createQueryBuilder('v')
+            .select('COUNT(*)', 'count')
+            .where('v.created_at >= :hourAgo', { hourAgo })
+            .getRawOne<{ count: string | number | null }>(),
+          this.visitRepository
+            .createQueryBuilder('v')
+            .select('DISTINCT v.source', 'source')
+            .where('v.created_at >= :sourcesSince', { sourcesSince })
+            .getRawMany<{ source: string }>(),
+        ]);
+
+      return {
+        tracked: true,
+        page,
+        limit,
+        total,
+        items,
+        today: {
+          visits: Number(todayRow?.visits ?? 0),
+          register_visits: Number(todayRow?.register_visits ?? 0),
+          visitors: Number(todayRow?.visitors ?? 0),
+        },
+        last_hour: Number(lastHourRow?.count ?? 0),
+        sources: sourceRows
+          .map((row) => row.source)
+          .filter(Boolean)
+          .sort((a, b) => a.localeCompare(b)),
+      };
+    } catch (error) {
+      this.logger.warn(
+        `Latest visits unavailable: ${error instanceof Error ? error.message : String(error)}`,
+      );
+      return empty;
+    }
+  }
+
   /** Admin summary for the last `days` days (1-365). */
   async summary(days: number) {
     const period = Math.min(Math.max(Math.round(days) || 30, 1), 365);
