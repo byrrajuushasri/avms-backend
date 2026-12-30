@@ -226,8 +226,6 @@ export class EmailService {
       const {
         email,
         name,
-        registrationDate,
-        expiryDate,
         setPasswordUrl,
         setPasswordLinkDays,
         suggestions = [],
@@ -258,14 +256,6 @@ export class EmailService {
               approved profiles.
             </p>`;
 
-      const formatDate = (date: Date): string =>
-        new Date(date).toLocaleDateString('en-IN', {
-          day: '2-digit',
-          month: 'long',
-          year: 'numeric',
-          timeZone: 'Asia/Kolkata',
-        });
-
       const { data, error } = await this.resend.emails.send({
         from:
           process.env.RESEND_FROM_EMAIL || 'noreply@aaryavysyamahasabha.com',
@@ -285,13 +275,6 @@ export class EmailService {
               approved by the administrator.
             </p>
             ${signInHtml}
-
-            <h3 style="color:#800018">Registration Details</h3>
-            <p><strong style="color:#800018">Name:</strong> ${this.escapeHtml(name)}</p>
-            <p><strong style="color:#800018">Registration Date:</strong> ${formatDate(registrationDate)}</p>
-            <p><strong style="color:#800018">Expiry Date:</strong> ${formatDate(expiryDate)}</p>
-            <p><strong style="color:#800018">Registration Type:</strong> FREE REGISTRATION</p>
-            <p><strong style="color:#800018">Validity:</strong> 99 days</p>
 
             ${this.suggestionsHtml(suggestions)}
 
