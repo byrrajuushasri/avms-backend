@@ -189,7 +189,9 @@ export class PushService {
     const query = this.subscriptions
       .createQueryBuilder('s')
       .innerJoin('matrimonial', 'm', 'm.id = s.matrimonial_id')
-      .where('s.matrimonial_id IS NOT NULL');
+      .where('s.matrimonial_id IS NOT NULL')
+      // Test (sandbox) profiles never get admin broadcasts.
+      .andWhere('m.is_test = 0');
     if (audience === 'male') query.andWhere("LOWER(m.gender) = 'male'");
     if (audience === 'female') query.andWhere("LOWER(m.gender) = 'female'");
     return query;

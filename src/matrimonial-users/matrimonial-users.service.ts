@@ -412,7 +412,8 @@ export class MatrimonialUsersService {
       where: { id: recipientProfileId },
     });
 
-    if (!recipient) {
+    // Test profiles and real profiles never meet.
+    if (!recipient || !this.sameSandbox(sender, recipient)) {
       throw new NotFoundException('Matrimonial profile not found.');
     }
 
@@ -1503,6 +1504,19 @@ export class MatrimonialUsersService {
     'sangam_admin',
   ];
 
+  /** True for a test (sandbox) profile. */
+  private isTestProfile(profile?: { is_test?: unknown } | null) {
+    return !!Number(profile?.is_test ?? 0);
+  }
+
+  /** Test profiles only meet test profiles; real profiles only meet real ones. */
+  private sameSandbox(
+    a?: { is_test?: unknown } | null,
+    b?: { is_test?: unknown } | null,
+  ) {
+    return this.isTestProfile(a) === this.isTestProfile(b);
+  }
+
   private isAdmin(user?: { role?: string }) {
     return MatrimonialUsersService.ADMIN_ROLES.includes(
       String(user?.role || '').toLowerCase(),
@@ -1534,6 +1548,7 @@ export class MatrimonialUsersService {
             .trim()
             .toLowerCase() === 'approved' &&
           !this.isPastExpiry(candidate) &&
+          this.sameSandbox(candidate, profile) &&
           this.normalizeGender(candidate.gender) === oppositeGender,
       );
 
@@ -1666,6 +1681,7 @@ export class MatrimonialUsersService {
           String(matrimonial.status || '').trim().toLowerCase() ===
             'approved' &&
           !this.isPastExpiry(matrimonial) &&
+          this.sameSandbox(matrimonial, ownProfile) &&
           this.normalizeGender(matrimonial.gender) === oppositeGender,
       )
       .map((matrimonial) => this.toPublicProfile(matrimonial));
@@ -2319,6 +2335,41 @@ export class MatrimonialUsersService {
         approved_at: saved.approved_at,
         expiry_date: saved.expiry_date,
       },
+    };
+  }
+
+  // =========================================================
+  // TEST PROFILE (sandbox) on / off
+  // =========================================================
+
+  async setTestProfile(
+    id: number,
+    isTest: boolean,
+    activityContext?: ActivityLogContext,
+  ) {
+    const matrimonial = await this.userRepository.findOne({ where: { id } });
+    if (!matrimonial) {
+      throw new NotFoundException('Matrimonial member not found');
+    }
+
+    matrimonial.is_test = !!isTest;
+    const saved = await this.userRepository.save(matrimonial);
+
+    await this.activityLogsService.record({
+      userId: activityContext?.userId,
+      userName: activityContext?.userName,
+      action: 'update',
+      module: 'matrimony',
+      description: `${saved.full_name || `Profile ${saved.id}`} marked as ${saved.is_test ? 'a test profile' : 'a real profile'}.`,
+      ipAddress: activityContext?.ipAddress,
+    });
+
+    return {
+      success: true,
+      message: saved.is_test
+        ? 'Marked as a test profile. Real members will not see it.'
+        : 'Marked as a real profile. Members can see it again.',
+      data: { id: saved.id, is_test: saved.is_test },
     };
   }
 

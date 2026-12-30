@@ -25,6 +25,7 @@ import { getActivityLogContext } from '../activity-logs/activity-log-context';
 import { Roles } from '../auth/roles.decorator';
 import { RolesGuard } from '../auth/roles.guard';
 import { UpdateMatrimonialStatusDto } from './dto/update-matrimonial-status.dto';
+import { UpdateMatrimonialTestDto } from './dto/update-matrimonial-test.dto';
 
 // Photos are kept in memory and uploaded to the storage bucket (same as
 // Membership). The server disk is not used: on Railway it is wiped on
@@ -276,6 +277,25 @@ export class MatrimonialUsersController {
     return this.matrimonialUsersService.setStatus(
       id,
       body.status,
+      getActivityLogContext(req),
+    );
+  }
+
+  // =========================================================
+  // PUT /matrimonial-users/:id/test   body: { is_test }
+  // =========================================================
+
+  @Put(':id/test')
+  @UseGuards(JwtAuthGuard, RolesGuard)
+  @Roles(...MATRIMONY_ADMIN_ROLES)
+  async setTestProfile(
+    @Param('id', ParseIntPipe) id: number,
+    @Body() body: UpdateMatrimonialTestDto,
+    @Req() req: Request,
+  ) {
+    return this.matrimonialUsersService.setTestProfile(
+      id,
+      body.is_test,
       getActivityLogContext(req),
     );
   }

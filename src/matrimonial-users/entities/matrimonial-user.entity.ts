@@ -312,6 +312,11 @@ export class MatrimonialUser {
     default: 0,
   })
   consent: number;
+
+  /** Test (sandbox) profile: hidden from real members, sees only test profiles. */
+  @Column({ type: 'boolean', default: false })
+  is_test: boolean;
+
   @CreateDateColumn({
     type: 'timestamp',
   })
