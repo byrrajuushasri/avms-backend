@@ -1,4 +1,5 @@
 import {
+  BadRequestException,
   ForbiddenException,
   NotFoundException,
   UnauthorizedException,
@@ -14,6 +15,15 @@ import { ActivityLogsService } from '../activity-logs/activity-logs.service';
 import { AuthService } from './auth.service';
 
 jest.mock('bcrypt', () => ({ compare: jest.fn() }));
+
+// Google's ID token check, controlled per test.
+const verifyIdToken = jest.fn();
+jest.mock('google-auth-library', () => ({
+  OAuth2Client: jest.fn().mockImplementation(() => ({ verifyIdToken })),
+}));
+const googleTicket = (payload: Record<string, unknown>) => ({
+  getPayload: () => payload,
+});
 const comparePassword = jest.mocked(
   bcrypt.compare as (data: string, encrypted: string) => Promise<boolean>,
 );
@@ -256,5 +266,82 @@ describe('AuthService standalone matrimonial accounts', () => {
       service.requestPasswordReset('member-only@example.com'),
     ).rejects.toThrow(NotFoundException);
     expect(memberRepository.findOne).not.toHaveBeenCalled();
+  });
+
+  describe('Sign in with Google', () => {
+    const savedClientId = process.env.GOOGLE_CLIENT_ID;
+    beforeEach(() => {
+      process.env.GOOGLE_CLIENT_ID = 'client-id.apps.googleusercontent.com';
+      verifyIdToken.mockReset();
+    });
+    afterAll(() => {
+      process.env.GOOGLE_CLIENT_ID = savedClientId;
+    });
+
+    it('signs in the profile registered with the verified Google email', async () => {
+      verifyIdToken.mockResolvedValue(
+        googleTicket({ email: 'TEST@example.com', email_verified: true }),
+      );
+      const { service, matrimonialRepository } = createService();
+
+      const result = await service.googleLogin('google-id-token');
+
+      expect(verifyIdToken).toHaveBeenCalledWith({
+        idToken: 'google-id-token',
+        audience: 'client-id.apps.googleusercontent.com',
+      });
+      expect(result.access_token).toBe('signed-token');
+      expect(result.user).toMatchObject({ id: 17, account_type: 'matrimonial' });
+      expect(JSON.stringify(matrimonialRepository.findOne.mock.calls)).toContain(
+        'test@example.com',
+      );
+    });
+
+    it('applies the usual status checks (pending cannot sign in)', async () => {
+      verifyIdToken.mockResolvedValue(
+        googleTicket({ email: 'test@example.com', email_verified: true }),
+      );
+      const { service, matrimonialRepository } = createService();
+      matrimonialRepository.findOne.mockResolvedValue({ ...profile, status: 'Pending' });
+
+      await expect(service.googleLogin('google-id-token')).rejects.toBeInstanceOf(
+        ForbiddenException,
+      );
+    });
+
+    it('rejects a Google email with no Matrimony registration', async () => {
+      verifyIdToken.mockResolvedValue(
+        googleTicket({ email: 'someone@gmail.com', email_verified: true }),
+      );
+      const { service, matrimonialRepository } = createService();
+      matrimonialRepository.findOne.mockResolvedValue(null);
+
+      await expect(service.googleLogin('google-id-token')).rejects.toBeInstanceOf(
+        NotFoundException,
+      );
+    });
+
+    it('rejects an unverified email or an invalid token', async () => {
+      const { service } = createService();
+      verifyIdToken.mockResolvedValue(
+        googleTicket({ email: 'test@example.com', email_verified: false }),
+      );
+      await expect(service.googleLogin('google-id-token')).rejects.toBeInstanceOf(
+        UnauthorizedException,
+      );
+      verifyIdToken.mockRejectedValue(new Error('Wrong recipient'));
+      await expect(service.googleLogin('google-id-token')).rejects.toBeInstanceOf(
+        UnauthorizedException,
+      );
+    });
+
+    it('is switched off without GOOGLE_CLIENT_ID', async () => {
+      delete process.env.GOOGLE_CLIENT_ID;
+      const { service } = createService();
+      await expect(service.googleLogin('google-id-token')).rejects.toBeInstanceOf(
+        BadRequestException,
+      );
+      expect(verifyIdToken).not.toHaveBeenCalled();
+    });
   });
 });

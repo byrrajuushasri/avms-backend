@@ -12,6 +12,7 @@ import { createHash, randomBytes } from 'crypto';
 
 import { JwtService } from '@nestjs/jwt';
 import * as bcrypt from 'bcrypt';
+import { OAuth2Client } from 'google-auth-library';
 
 import { MembershipRegister } from '../membership-register/entities/membership-register.entity';
 import { MatrimonialUser } from '../matrimonial-users/entities/matrimonial-user.entity';
@@ -165,6 +166,63 @@ export class AuthService {
       throw new UnauthorizedException('Invalid email or password');
     }
 
+    return this.completeMatrimonyLogin(profile, ipAddress, 'Matrimony user logged in.');
+  }
+
+  /**
+   * "Sign in with Google": the member's Google account must use the same
+   * email as their Matrimony registration. Google proves the email; the
+   * usual status checks (pending, expired...) then apply. Needs
+   * GOOGLE_CLIENT_ID (the public OAuth client ID, no secret).
+   */
+  async googleLogin(credential: string, ipAddress?: string | null) {
+    const clientId = process.env.GOOGLE_CLIENT_ID?.trim();
+    if (!clientId) {
+      throw new BadRequestException('Sign in with Google is not available right now.');
+    }
+    if (!credential || typeof credential !== 'string') {
+      throw new BadRequestException('Google sign-in failed. Please try again.');
+    }
+
+    let email = '';
+    try {
+      const ticket = await new OAuth2Client(clientId).verifyIdToken({
+        idToken: credential,
+        audience: clientId,
+      });
+      const payload = ticket.getPayload();
+      if (payload?.email && payload.email_verified) {
+        email = payload.email.trim().toLowerCase();
+      }
+    } catch {
+      // Invalid, expired or foreign token.
+    }
+    if (!email) {
+      throw new UnauthorizedException('Google sign-in failed. Please try again.');
+    }
+
+    const profile = await this.findMatrimonialByEmail(email);
+    if (!profile) {
+      await this.logMatrimonyUserEvent(
+        null,
+        'login_failed',
+        `Google login failed: no Matrimony account for "${email.slice(0, 100)}".`,
+        ipAddress,
+      );
+      throw new NotFoundException(
+        `No Matrimony registration was found for ${email}. Log in with your registered email and password, or register first.`,
+      );
+    }
+
+    return this.completeMatrimonyLogin(profile, ipAddress, 'Matrimony user logged in with Google.');
+  }
+
+  /** Status checks and the login token (password and Google login). */
+  private async completeMatrimonyLogin(
+    profile: MatrimonialUser,
+    ipAddress: string | null | undefined,
+    loginMessage: string,
+  ) {
     let status = String(profile.status || 'Pending').trim().toLowerCase();
     // An approved registration whose validity has ended is expired even if
     // the daily job has not marked it yet.
@@ -219,12 +277,7 @@ export class AuthService {
       gender: profile.gender,
     });
 
-    await this.logMatrimonyUserEvent(
-      profile,
-      'login',
-      'Matrimony user logged in.',
-      ipAddress,
-    );
+    await this.logMatrimonyUserEvent(profile, 'login', loginMessage, ipAddress);
 
     return {
       message: 'Login successful',

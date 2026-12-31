@@ -63,6 +63,20 @@ export class AuthController {
   }
 
   // =========================================================
+  // SIGN IN WITH GOOGLE (Matrimony accounts only)
+  // POST /auth/google   body: { credential }  (Google ID token)
+  // =========================================================
+
+  @Post('google')
+  @HttpCode(200)
+  async googleLogin(@Req() req: Request, @Body() body: { credential?: string }) {
+    return this.authService.googleLogin(
+      body?.credential ?? '',
+      req.ip || req.socket.remoteAddress || null,
+    );
+  }
+
+  // =========================================================
   // REQUEST PASSWORD RESET
   // POST /auth/forgot-password
   // =========================================================
