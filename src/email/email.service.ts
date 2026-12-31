@@ -17,6 +17,17 @@ export class EmailService {
 
   private readonly resend = new Resend(process.env.RESEND_API_KEY);
 
+  /** Name shown as the sender in the inbox. */
+  private static readonly SENDER_NAME = 'Aarya Vysya Matrimony';
+
+  /** The configured sender address, with the sender name unless one is given. */
+  private static fromAddress(localPart?: string): string {
+    const configured = (process.env.RESEND_FROM_EMAIL || 'noreply@aaryavysyamahasabha.com').trim();
+    if (configured.includes('<')) return configured;
+    const address = localPart ? `${localPart}@${configured.split('@')[1]}` : configured;
+    return `${EmailService.SENDER_NAME} <${address}>`;
+  }
+
   async sendPasswordResetEmail(params: {
     email: string;
     name: string;
@@ -113,36 +124,48 @@ export class EmailService {
     if (!recipients.length) return 0;
 
     const site = process.env.FRONTEND_URL || 'https://www.aaryavysyamahasabha.com';
-    const row = (label: string, value: string | number | null) =>
-      value === null || value === ''
-        ? ''
-        : `<tr><td style="padding:6px 12px 6px 0;color:#666">${label}</td><td style="padding:6px 0"><strong>${this.escapeHtml(String(value))}</strong></td></tr>`;
-    const html = `
-        <div style="font-family:Arial,sans-serif;max-width:600px;margin:auto;color:#333;line-height:1.6">
-          <h2 style="color:#800018">New Matrimony registration</h2>
-          <p>A new profile is waiting for your approval.</p>
-          <table style="border-collapse:collapse;font-size:15px">
-            ${row('Matrimonial ID', params.matrimonialId)}
-            ${row('Name', params.name)}
-            ${row('Gender', params.gender)}
-            ${row('Location', params.location)}
-            ${row('Mobile', params.mobile)}
-            ${row('Email', params.email)}
-          </table>
-          <p style="margin:24px 0">
-            <a href="${site}/admin/matrimony" style="background:#800018;color:#fff;padding:12px 22px;border-radius:8px;text-decoration:none;font-weight:bold">Review and approve</a>
-          </p>
-          <p style="color:#888;font-size:13px">Telangana State Arya Vysya Mahasabha · automatic message</p>
-        </div>
-      `;
+    const link = `${site}/admin/matrimony`;
+    // Written like a short personal note (plain text, one link, no banner or
+    // button): Gmail tends to file designed, no-reply mail under Updates.
+    const details: Array<[string, string | number | null]> = [
+      ['Matrimonial ID', params.matrimonialId],
+      ['Name', params.name],
+      ['Gender', params.gender],
+      ['Location', params.location],
+      ['Mobile', params.mobile],
+      ['Email', params.email],
+    ];
+    const filled = details.filter(([, value]) => value !== null && value !== '');
+    const text = [
+      'Hello,',
+      '',
+      `${params.name} has registered for Matrimony and is waiting for your approval.`,
+      '',
+      ...filled.map(([label, value]) => `${label}: ${value}`),
+      '',
+      `Review and approve: ${link}`,
+      '',
+      'Thank you,',
+      'Aarya Vysya Matrimony website',
+    ].join('\n');
+    const html = `<div style="font-family:Arial,sans-serif;font-size:15px;color:#222;line-height:1.6">
+<p>Hello,</p>
+<p>${this.escapeHtml(params.name)} has registered for Matrimony and is waiting for your approval.</p>
+<p>${filled.map(([label, value]) => `${label}: ${this.escapeHtml(String(value))}`).join('<br>')}</p>
+<p>Review and approve: <a href="${link}">${link}</a></p>
+<p>Thank you,<br>Aarya Vysya Matrimony website</p>
+</div>`;
     let sent = 0;
     for (const address of recipients) {
       if (
         await this.sendEmail(
           address,
-          `New Matrimony registration: ${params.name} (#${params.matrimonialId})`,
+          `New registration: ${params.name} (#${params.matrimonialId})`,
           html,
           'Admin new registration',
+          text,
+          // Not a no-reply address; a reply goes to the person who registered.
+          { fromLocalPart: 'matrimony', replyTo: params.email || undefined },
         )
       ) {
         sent += 1;
@@ -555,8 +578,7 @@ export class EmailService {
   ): Promise<{ sent: boolean; error?: string }> {
     try {
       const { data, error } = await this.resend.emails.send({
-        from:
-          process.env.RESEND_FROM_EMAIL || 'noreply@aaryavysyamahasabha.com',
+        from: EmailService.fromAddress(),
         to: [email],
         subject,
         html,
@@ -580,15 +602,16 @@ export class EmailService {
     html: string,
     context: string,
     text?: string,
+    options: { fromLocalPart?: string; replyTo?: string } = {},
   ): Promise<boolean> {
     try {
       const { data, error } = await this.resend.emails.send({
-        from:
-          process.env.RESEND_FROM_EMAIL || 'noreply@aaryavysyamahasabha.com',
+        from: EmailService.fromAddress(options.fromLocalPart),
         to: [email],
         subject,
         html,
         ...(text ? { text } : {}),
+        ...(options.replyTo ? { replyTo: options.replyTo } : {}),
       });
 
       if (error) {
