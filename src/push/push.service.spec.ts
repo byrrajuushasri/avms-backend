@@ -180,5 +180,21 @@ describe('PushService', () => {
     it('asks the admin to turn on test alerts first', async () => {
       await expect(makeService(makeSubs()).sendTest(3, 'admin', message)).rejects.toBeInstanceOf(BadRequestException);
     });
+
+    it('alerts admin devices only', async () => {
+      const subs = makeSubs();
+      subs.qb.getMany.mockResolvedValue([{ id: 2, admin_id: 3, matrimonial_id: null, endpoint: 'https://b', p256dh: 'p', auth: 'a' }]);
+      sendNotification.mockResolvedValue({});
+      const sent = await makeService(subs).notifyAdmins({ title: 'New', body: 'X', url: '/admin/matrimony' });
+      expect(sent).toBe(1);
+      expect(subs.qb.where).toHaveBeenCalledWith('s.admin_id IS NOT NULL');
+      expect(JSON.parse(sendNotification.mock.calls[0][1] as string).url).toBe('/admin/matrimony');
+    });
+
+    it('never throws when the admin alert fails', async () => {
+      const subs = makeSubs();
+      subs.qb.getMany.mockRejectedValue(new Error('db down'));
+      await expect(makeService(subs).notifyAdmins({ title: 'New', body: 'X' })).resolves.toBe(0);
+    });
   });
 });

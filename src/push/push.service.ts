@@ -214,6 +214,26 @@ export class PushService {
     }
   }
 
+  /**
+   * Tells the admins' own devices (the ones that turned on alerts in
+   * Admin > Send Notification) about something to act on, such as a new
+   * registration waiting for approval. Never throws.
+   */
+  async notifyAdmins(payload: PushPayload): Promise<number> {
+    if (!this.enabled) return 0;
+    try {
+      const devices = await this.subscriptions
+        .createQueryBuilder('s')
+        .where('s.admin_id IS NOT NULL')
+        .getMany();
+      return await this.deliver(devices, payload);
+    } catch (error: unknown) {
+      const message = error instanceof Error ? error.message : String(error);
+      this.logger.error(`Admin push failed: ${message}`);
+      return 0;
+    }
+  }
+
   /* ---------------- Admin: Send Notification ---------------- */
 
   /** Member devices for an audience (joined with the profile's gender). */
@@ -279,7 +299,7 @@ export class PushService {
     const message = PushService.parse(input);
     const devices = await this.subscriptions.find({ where: { admin_id: adminId } });
     if (!devices.length) {
-      throw new BadRequestException('Turn on test alerts on this device first.');
+      throw new BadRequestException('Turn on alerts on this device first.');
     }
     const sent = await this.deliver(devices, { ...message, tag: `test-${Date.now()}` });
     await this.broadcasts.save(

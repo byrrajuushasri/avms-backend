@@ -74,6 +74,7 @@ const createService = (
     sendMatrimonyRequestReminderEmail: jest.fn().mockResolvedValue(true),
     sendMatrimonySubmissionEmail: jest.fn().mockResolvedValue(true),
     sendMatrimonyRegistrationEmail: jest.fn().mockResolvedValue(true),
+    sendAdminNewRegistrationEmail: jest.fn().mockResolvedValue(1),
   };
   const activityLogsService = {
     record: jest.fn().mockResolvedValue(undefined),
@@ -734,6 +735,43 @@ describe('MatrimonialUsersService.register', () => {
       service.register({ ...standaloneDetails, ...override }, photo),
     ).rejects.toThrow(BadRequestException);
     expect(userRepository.save).not.toHaveBeenCalled();
+  });
+
+  it('alerts the administration about a website registration', async () => {
+    const { service, emailService } = createRegistrationService();
+    const pushService = { notifyAdmins: jest.fn().mockResolvedValue(1) };
+    (service as unknown as { pushService: unknown }).pushService = pushService;
+
+    await service.register(standaloneDetails, photo);
+    await new Promise((resolve) => setImmediate(resolve));
+
+    expect(pushService.notifyAdmins).toHaveBeenCalledWith(
+      expect.objectContaining({
+        title: '🆕 New Matrimony registration',
+        body: 'Test Person Test (Female) is waiting for approval. Tap to review.',
+        url: '/admin/matrimony',
+      }),
+    );
+    expect(emailService.sendAdminNewRegistrationEmail).toHaveBeenCalledWith({
+      matrimonialId: 17,
+      name: 'Test Person Test',
+      gender: 'Female',
+      location: 'Hyderabad',
+      mobile: '+919876543210',
+      email: 'test@example.com',
+    });
+  });
+
+  it('does not alert the administration about a profile an admin added', async () => {
+    const { service, emailService } = createRegistrationService();
+    const pushService = { notifyAdmins: jest.fn().mockResolvedValue(1) };
+    (service as unknown as { pushService: unknown }).pushService = pushService;
+
+    await service.register(standaloneDetails, photo, { userId: 1, userName: 'Admin' });
+    await new Promise((resolve) => setImmediate(resolve));
+
+    expect(pushService.notifyAdmins).not.toHaveBeenCalled();
+    expect(emailService.sendAdminNewRegistrationEmail).not.toHaveBeenCalled();
   });
 
   it('requires a photo', async () => {

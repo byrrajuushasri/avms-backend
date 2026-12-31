@@ -836,6 +836,33 @@ export class MatrimonialUsersService {
     });
   }
 
+  /** New registration waiting for approval: phone alert + email to the administration. Never throws. */
+  private async notifyAdminsOfRegistration(user: MatrimonialUser) {
+    try {
+      const name = [user.full_name, user.surname].filter(Boolean).join(' ').trim() || `Profile #${user.id}`;
+      const gender = user.gender ? String(user.gender).trim() : null;
+      await Promise.all([
+        this.pushService?.notifyAdmins({
+          title: '🆕 New Matrimony registration',
+          body: `${name}${gender ? ` (${gender})` : ''} is waiting for approval. Tap to review.`,
+          url: '/admin/matrimony',
+          tag: `registration-${user.id}`,
+        }),
+        this.emailService.sendAdminNewRegistrationEmail({
+          matrimonialId: user.id,
+          name,
+          gender,
+          location: user.location || null,
+          mobile: user.mobile || null,
+          email: user.email || null,
+        }),
+      ]);
+    } catch (error: unknown) {
+      const message = error instanceof Error ? error.message : String(error);
+      console.error(`Admin alert for registration ${user.id} failed: ${message}`);
+    }
+  }
+
   // =========================================================
   // REGISTER MATRIMONIAL MEMBER
   //
@@ -1223,6 +1250,12 @@ export class MatrimonialUsersService {
             matrimonialId: savedUser.id,
           })
         : false;
+
+      // A member registered on the website: tell the administration (phone
+      // alert + email). Not when an admin added the profile themselves.
+      if (!activityContext?.userId) {
+        void this.notifyAdminsOfRegistration(savedUser);
+      }
 
       console.log('Matrimonial registered successfully.');
 

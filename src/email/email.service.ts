@@ -93,6 +93,64 @@ export class EmailService {
     );
   }
 
+  /**
+   * Tells the administration that a new Matrimony registration is waiting
+   * for approval. Goes to the addresses in ADMIN_NOTIFY_EMAIL (comma
+   * separated); nothing is sent when it is not set.
+   */
+  async sendAdminNewRegistrationEmail(params: {
+    matrimonialId: number;
+    name: string;
+    gender: string | null;
+    location: string | null;
+    mobile: string | null;
+    email: string | null;
+  }): Promise<number> {
+    const recipients = (process.env.ADMIN_NOTIFY_EMAIL || '')
+      .split(',')
+      .map((address) => address.trim())
+      .filter((address) => /^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(address));
+    if (!recipients.length) return 0;
+
+    const site = process.env.FRONTEND_URL || 'https://www.aaryavysyamahasabha.com';
+    const row = (label: string, value: string | number | null) =>
+      value === null || value === ''
+        ? ''
+        : `<tr><td style="padding:6px 12px 6px 0;color:#666">${label}</td><td style="padding:6px 0"><strong>${this.escapeHtml(String(value))}</strong></td></tr>`;
+    const html = `
+        <div style="font-family:Arial,sans-serif;max-width:600px;margin:auto;color:#333;line-height:1.6">
+          <h2 style="color:#800018">New Matrimony registration</h2>
+          <p>A new profile is waiting for your approval.</p>
+          <table style="border-collapse:collapse;font-size:15px">
+            ${row('Matrimonial ID', params.matrimonialId)}
+            ${row('Name', params.name)}
+            ${row('Gender', params.gender)}
+            ${row('Location', params.location)}
+            ${row('Mobile', params.mobile)}
+            ${row('Email', params.email)}
+          </table>
+          <p style="margin:24px 0">
+            <a href="${site}/admin/matrimony" style="background:#800018;color:#fff;padding:12px 22px;border-radius:8px;text-decoration:none;font-weight:bold">Review and approve</a>
+          </p>
+          <p style="color:#888;font-size:13px">Telangana State Arya Vysya Mahasabha · automatic message</p>
+        </div>
+      `;
+    let sent = 0;
+    for (const address of recipients) {
+      if (
+        await this.sendEmail(
+          address,
+          `New Matrimony registration: ${params.name} (#${params.matrimonialId})`,
+          html,
+          'Admin new registration',
+        )
+      ) {
+        sent += 1;
+      }
+    }
+    return sent;
+  }
+
   async sendInterestRequestAcceptedEmail(params: {
     email: string;
     name: string;
