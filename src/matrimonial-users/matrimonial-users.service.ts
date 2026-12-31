@@ -412,9 +412,16 @@ export class MatrimonialUsersService {
       where: { id: recipientProfileId },
     });
 
-    // Test profiles and real profiles never meet.
-    if (!recipient || !this.sameSandbox(sender, recipient)) {
+    // Real members never see or reach test profiles.
+    if (!recipient || !this.canSeeInSearch(sender, recipient)) {
       throw new NotFoundException('Matrimonial profile not found.');
+    }
+
+    // Test profiles may view real profiles but never send them requests.
+    if (!this.sameSandbox(sender, recipient)) {
+      throw new ForbiddenException(
+        'This is a test profile: it can view real profiles but cannot send them interest requests.',
+      );
     }
 
     const existingRequest = await this.interestRequestRepository.findOne({
@@ -1509,6 +1516,17 @@ export class MatrimonialUsersService {
     return !!Number(profile?.is_test ?? 0);
   }
 
+  /**
+   * Who a viewer may see in search: test profiles see everyone (to check
+   * the site with real data); real members never see test profiles.
+   */
+  private canSeeInSearch(
+    viewer?: { is_test?: unknown } | null,
+    candidate?: { is_test?: unknown } | null,
+  ) {
+    return this.isTestProfile(viewer) || !this.isTestProfile(candidate);
+  }
+
   /** Test profiles only meet test profiles; real profiles only meet real ones. */
   private sameSandbox(
     a?: { is_test?: unknown } | null,
@@ -1681,7 +1699,7 @@ export class MatrimonialUsersService {
           String(matrimonial.status || '').trim().toLowerCase() ===
             'approved' &&
           !this.isPastExpiry(matrimonial) &&
-          this.sameSandbox(matrimonial, ownProfile) &&
+          this.canSeeInSearch(ownProfile, matrimonial) &&
           this.normalizeGender(matrimonial.gender) === oppositeGender,
       )
       .map((matrimonial) => this.toPublicProfile(matrimonial));
