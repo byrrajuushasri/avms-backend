@@ -1366,6 +1366,10 @@ export class MatrimonialUsersService {
 
     const approvedAt = new Date();
 
+    // First approval only (re-activating an Inactive profile keeps its
+    // approval date and is not announced again).
+    const firstApproval = !matrimonial.approved_at;
+
     // =======================================================
     // EXPIRY DATE = 99 DAYS
     // =======================================================
@@ -1398,6 +1402,20 @@ export class MatrimonialUsersService {
       description: `Matrimony profile approved for ${approvedUser.full_name || `profile ${approvedUser.id}`}.`,
       ipAddress: activityContext?.ipAddress,
     });
+
+    // Phone alert for members of the opposite gender (does not wait,
+    // never fails the approval).
+    if (firstApproval) {
+      const female = this.normalizeGender(approvedUser.gender) === 'female';
+      const firstName = (approvedUser.full_name || '').trim().split(/\s+/)[0] || 'A new member';
+      const age = this.ageFrom(approvedUser.date_of_birth);
+      const details = [age ? `${age} yrs` : '', approvedUser.location || ''].filter(Boolean).join(' · ');
+      void this.pushService?.announceNewProfile(approvedUser, {
+        title: female ? '💐 New bride profile' : '💐 New groom profile',
+        body: `${firstName}${details ? ` (${details})` : ''} has just joined. Tap to see new profiles.`,
+        url: '/search',
+      });
+    }
 
     console.log('Matrimonial profile approved:', approvedUser.id);
 

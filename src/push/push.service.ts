@@ -182,6 +182,38 @@ export class PushService {
     }
   }
 
+  /**
+   * A profile was approved: tells approved members of the opposite gender
+   * (test profiles only reach test profiles, real only real). All use the
+   * same tag, so several approvals in a row replace one notification
+   * instead of piling up. Never throws.
+   */
+  async announceNewProfile(
+    profile: { id: number; gender?: string | null; is_test?: unknown },
+    payload: PushPayload,
+  ): Promise<number> {
+    if (!this.enabled) return 0;
+    const gender = String(profile.gender || '').trim().toLowerCase();
+    const opposite = gender === 'male' || gender === 'm' ? 'female' : gender === 'female' || gender === 'f' ? 'male' : null;
+    if (!opposite) return 0;
+    try {
+      const devices = await this.subscriptions
+        .createQueryBuilder('s')
+        .innerJoin('matrimonial', 'm', 'm.id = s.matrimonial_id')
+        .where('s.matrimonial_id IS NOT NULL')
+        .andWhere('m.id <> :id', { id: profile.id })
+        .andWhere('LOWER(m.gender) = :opposite', { opposite })
+        .andWhere("LOWER(m.status) = 'approved'")
+        .andWhere('m.is_test = :isTest', { isTest: Number(profile.is_test ?? 0) ? 1 : 0 })
+        .getMany();
+      return await this.deliver(devices, { ...payload, tag: 'new-profile' });
+    } catch (error: unknown) {
+      const message = error instanceof Error ? error.message : String(error);
+      this.logger.error(`New profile push for ${profile.id} failed: ${message}`);
+      return 0;
+    }
+  }
+
   /* ---------------- Admin: Send Notification ---------------- */
 
   /** Member devices for an audience (joined with the profile's gender). */
