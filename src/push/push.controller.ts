@@ -1,4 +1,4 @@
-import { Body, Controller, ForbiddenException, Get, Post, Req, UseGuards } from '@nestjs/common';
+import { Body, Controller, ForbiddenException, Get, Param, ParseIntPipe, Post, Req, UseGuards } from '@nestjs/common';
 import type { Request } from 'express';
 
 import { JwtAuthGuard } from '../auth/jwt-auth.guard';
@@ -104,5 +104,25 @@ export class PushController {
   @Roles(...SENDER_ROLES)
   broadcast(@Req() req: Request, @Body() body: BroadcastInput) {
     return this.pushService.broadcast(adminLabel(req), body);
+  }
+
+  /* ---------------- Admin: message to one member (admin app, per profile) ---------------- */
+
+  @Get('admin/member/:id')
+  @UseGuards(JwtAuthGuard, RolesGuard)
+  @Roles(...SENDER_ROLES)
+  memberPhoneCount(@Param('id', ParseIntPipe) id: number) {
+    return this.pushService.memberPhoneCount(id);
+  }
+
+  @Post('admin/member/:id')
+  @UseGuards(JwtAuthGuard, RolesGuard)
+  @Roles(...SENDER_ROLES)
+  sendToMember(
+    @Req() req: Request,
+    @Param('id', ParseIntPipe) id: number,
+    @Body() body: { title?: unknown; body?: unknown },
+  ) {
+    return this.pushService.sendToOneMember(adminLabel(req), id, body);
   }
 }

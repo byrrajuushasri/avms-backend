@@ -327,4 +327,50 @@ export class PushService {
     await this.broadcasts.save(record);
     return { id: record.id, sent, total: devices.length };
   }
+
+  /* ---------------- Admin: message to one member ---------------- */
+
+  /** Personal messages sent to each member in the last 24 hours (in memory). */
+  private readonly personalSent = new Map<number, number[]>();
+  private static readonly PERSONAL_DAILY_LIMIT = 3;
+
+  /** How many phones one member has alerts on (admin app, per profile). */
+  async memberPhoneCount(matrimonialId: number) {
+    const devices = this.enabled
+      ? await this.subscriptions.count({ where: { matrimonial_id: matrimonialId } })
+      : 0;
+    return { enabled: this.enabled, devices, limits: { title: TITLE_MAX, body: BODY_MAX } };
+  }
+
+  /**
+   * A personal message from the admin to one member's phones. Not part of
+   * the daily broadcast limit; at most PERSONAL_DAILY_LIMIT per member in
+   * 24 hours.
+   */
+  async sendToOneMember(sentBy: string, matrimonialId: number, input: { title?: unknown; body?: unknown }) {
+    this.assertEnabled();
+    const title = PushService.clean(input?.title, TITLE_MAX, 'Title');
+    const body = PushService.clean(input?.body, BODY_MAX, 'Message');
+    const dayAgo = Date.now() - 24 * 60 * 60 * 1000;
+    const recent = (this.personalSent.get(matrimonialId) ?? []).filter((time) => time > dayAgo);
+    if (recent.length >= PushService.PERSONAL_DAILY_LIMIT) {
+      throw new HttpException(
+        `Only ${PushService.PERSONAL_DAILY_LIMIT} messages can be sent to one member in 24 hours.`,
+        HttpStatus.TOO_MANY_REQUESTS,
+      );
+    }
+    const devices = await this.subscriptions.find({ where: { matrimonial_id: matrimonialId } });
+    if (!devices.length) {
+      throw new BadRequestException('This member has not turned on phone alerts.');
+    }
+    const sent = await this.deliver(devices, {
+      title,
+      body,
+      url: '/notifications',
+      tag: `member-${matrimonialId}-${Date.now()}`,
+    });
+    this.personalSent.set(matrimonialId, [...recent, Date.now()]);
+    this.logger.log(`${sentBy} sent a personal notification to member ${matrimonialId} (${sent}/${devices.length} phones).`);
+    return { sent, total: devices.length };
+  }
 }
