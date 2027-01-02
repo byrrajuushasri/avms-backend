@@ -52,6 +52,9 @@ export class JwtStrategy extends PassportStrategy(Strategy, 'jwt') {
       mandal: payload.mandal ?? null,
 
       sangham: payload.sangham ?? null,
+
+      // Set when a super admin switched to a test profile (admin app).
+      view_as_admin: payload.view_as_admin ?? null,
     };
   }
 }

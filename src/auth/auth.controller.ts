@@ -63,6 +63,23 @@ export class AuthController {
   }
 
   // =========================================================
+  // ADMIN APP: SWITCH TO MALE / FEMALE (TEST) PROFILE
+  // POST /auth/admin/view-as   body: { gender: "male" | "female" }
+  // =========================================================
+
+  @Post('admin/view-as')
+  @HttpCode(200)
+  @UseGuards(JwtAuthGuard, RolesGuard)
+  @Roles('super_admin')
+  async adminViewAs(@Req() req: Request, @Body() body: { gender?: string }) {
+    return this.authService.adminViewAs(
+      req.user,
+      body?.gender ?? '',
+      req.ip || req.socket.remoteAddress || null,
+    );
+  }
+
+  // =========================================================
   // SIGN IN WITH GOOGLE (Matrimony accounts only)
   // POST /auth/google   body: { credential }  (Google ID token)
   // =========================================================

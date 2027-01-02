@@ -6,7 +6,19 @@ import { Roles } from '../auth/roles.decorator';
 import { RolesGuard } from '../auth/roles.guard';
 import { PushService, type BroadcastInput, type SubscriptionInput } from './push.service';
 
-type AuthUser = { id?: number | string; email?: string; account_type?: string; matrimonial_id?: number | null };
+type AuthUser = {
+  id?: number | string;
+  email?: string;
+  account_type?: string;
+  matrimonial_id?: number | null;
+  view_as_admin?: number | string | null;
+};
+
+/**
+ * A super admin viewing the app as a test profile shares the phone with
+ * their own admin alerts: that login must not take over or remove them.
+ */
+const isAdminViewAs = (req: Request) => !!(req.user as AuthUser | undefined)?.view_as_admin;
 
 /** Only super admins send messages to members' phones. */
 const SENDER_ROLES = ['super_admin'];
@@ -45,12 +57,14 @@ export class PushController {
   @Post('subscribe')
   @UseGuards(JwtAuthGuard)
   subscribe(@Req() req: Request, @Body() body: SubscriptionInput) {
+    if (isAdminViewAs(req)) return { subscribed: false };
     return this.pushService.subscribe({ matrimonialId: memberId(req) }, body, req.headers['user-agent']);
   }
 
   @Post('unsubscribe')
   @UseGuards(JwtAuthGuard)
   unsubscribe(@Req() req: Request, @Body() body: { endpoint?: unknown }) {
+    if (isAdminViewAs(req)) return { subscribed: false };
     return this.pushService.unsubscribe({ matrimonialId: memberId(req) }, body?.endpoint);
   }
 
