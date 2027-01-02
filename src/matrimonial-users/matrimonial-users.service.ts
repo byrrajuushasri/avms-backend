@@ -1573,8 +1573,16 @@ export class MatrimonialUsersService {
    */
   private canSeeInSearch(
     viewer?: { is_test?: unknown } | null,
-    candidate?: { is_test?: unknown } | null,
+    candidate?: { is_test?: unknown; email?: string | null } | null,
   ) {
+    // The hidden admin preview profiles (Male App / Female App) never show.
+    if (
+      String(candidate?.email || '')
+        .toLowerCase()
+        .endsWith('@preview.avms.invalid')
+    ) {
+      return false;
+    }
     return this.isTestProfile(viewer) || !this.isTestProfile(candidate);
   }
 

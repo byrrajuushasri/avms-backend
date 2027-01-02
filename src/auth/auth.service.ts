@@ -237,18 +237,17 @@ export class AuthService {
       throw new BadRequestException('Choose male or female.');
     }
 
-    const profile = await this.matrimonialRepository
-      .createQueryBuilder('m')
-      .where('m.is_test = 1')
-      .andWhere('LOWER(TRIM(m.gender)) = :gender', { gender: wanted })
-      .andWhere("LOWER(TRIM(m.status)) = 'approved'")
-      .orderBy('m.id', 'ASC')
-      .getOne();
-    if (!profile) {
-      throw new NotFoundException(
-        `There is no approved ${wanted} test profile yet. Add a ${wanted} profile, approve it and mark it as a test profile, then try again.`,
-      );
-    }
+    // An approved test profile of that gender, or the hidden preview profile
+    // made here the first time. Test profiles see real members in search,
+    // but members never see them and invitations never cross between them.
+    const profile =
+      (await this.matrimonialRepository
+        .createQueryBuilder('m')
+        .where('m.is_test = 1')
+        .andWhere('LOWER(TRIM(m.gender)) = :gender', { gender: wanted })
+        .andWhere("LOWER(TRIM(m.status)) = 'approved'")
+        .orderBy('m.id', 'ASC')
+        .getOne()) ?? (await this.createAdminPreviewProfile(wanted));
 
     const access_token = await this.jwtService.signAsync({
       sub: profile.id,
@@ -276,6 +275,33 @@ export class AuthService {
       expires_in: '1d',
       user: this.toSafeMatrimonialUser(profile),
     };
+  }
+
+  /**
+   * Hidden sandbox profile for "Male App / Female App" in the admin app.
+   * No password and an unusable email, so nobody can log in to it directly;
+   * the admin lists leave out the @preview.avms.invalid address.
+   */
+  private async createAdminPreviewProfile(gender: 'male' | 'female') {
+    const now = new Date();
+    const expiry = new Date(now);
+    expiry.setFullYear(expiry.getFullYear() + 20);
+    const label = gender === 'male' ? 'Male' : 'Female';
+    return this.matrimonialRepository.save(
+      this.matrimonialRepository.create({
+        full_name: `Admin Preview (${label})`,
+        surname: null,
+        email: `admin-preview-${gender}@preview.avms.invalid`,
+        gender: label,
+        father_name: 'Admin Preview',
+        password: null,
+        status: 'Approved',
+        approved_at: now,
+        expiry_date: expiry,
+        consent: 1,
+        is_test: true,
+      }),
+    );
   }
 
   /** Status checks and the login token (password and Google login). */
